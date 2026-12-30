@@ -1,3 +1,5 @@
+import type { Bar } from '../generated/src/models/Bar'
+import type { BarTimeframe } from '../generated/src/models/BarTimeframe'
 import type { Order } from '../generated/src/models/Order'
 import type { Position } from '../generated/src/models/Position'
 import type { Quote } from '../generated/src/models/Quote'
@@ -5,7 +7,7 @@ import type { Quote } from '../generated/src/models/Quote'
 /**
  * The messages of the streaming API, named and typed the way the REST answers are: camelCase names (`connectionAccountId`,
  * `brokerSlug`), times as `Date`, decimals as strings, and the `order`, `position` and `quote` of a message are the REST models
- * `Order`, `Position` and `Quote` themselves, so the code that reads a REST answer reads a streamed one. A value the SDK does not
+ * `Order`, `Position` and `Quote` themselves (a `bar` is the REST `Bar` and what names its series), so the code that reads a REST answer reads a streamed one. A value the SDK does not
  * know stays what it is. (The wire spells the names with underscores, as the Stream messages page of the docs shows: the SDK
  * converts them for you.)
  */
@@ -13,17 +15,19 @@ import type { Quote } from '../generated/src/models/Quote'
 /** A closed set the API may grow: the members are typed, any other value the server sends is kept as it is. */
 export type Tolerant<T extends string> = T | (string & {})
 
-export type StreamEndpointName = 'market' | 'trading'
-export type StreamChannelValue = Tolerant<'quotes' | 'orders' | 'positions'>
+export type StreamEndpointName = 'market' | 'trading' | 'events'
+export type StreamChannelValue = Tolerant<
+    'quotes' | 'bars' | 'orders' | 'positions' | 'signals' | 'trades'
+>
 export type AccountMode = Tolerant<'paper' | 'live'>
 
-/** Where a quote or an event came from: a connection account of yours, or a market data source of TradersPost. */
+/** Where a quote, a bar or an event came from: a connection account of yours, or a market data source of TradersPost. */
 export interface StreamSource {
     connectionAccountId?: string
     mode?: AccountMode
     brokerSlug?: string
     platformBrokerSlug?: string
-    /** The id of a market data source (`massive`), when the quote is not from an account. */
+    /** The id of a market data source (`massive`), when it is not from an account. */
     source?: string
 }
 
@@ -81,6 +85,29 @@ export interface QuoteMessage {
     source: StreamSource
     /** The quote, in the shape of `client.quotes.get()`. */
     data: Quote
+}
+
+/** A bar of the stream: the `Bar` that `client.bars.list()` returns, with the series it belongs to and whether it is over. */
+export interface StreamBar extends Bar {
+    symbol: string
+    timeframe: Tolerant<BarTimeframe>
+    /** The hours the series covers: `regular` or `extended` for stocks, `continuous` for every other market. */
+    session: Tolerant<'regular' | 'extended' | 'continuous'>
+    /** False while the bar is forming. */
+    closed: boolean
+}
+
+/**
+ * A candlestick bar, forming or closed. It is the whole bar: replace the one you hold with the same `data.time`. A closed bar can be
+ * sent again, corrected. Bars missed while disconnected are not sent again: read them with `client.bars` after a `stream.connected`
+ * event whose `reconnected` is true.
+ */
+export interface BarMessage {
+    type: 'bar'
+    ts: Date
+    subscriptions: string[]
+    source: StreamSource
+    data: StreamBar
 }
 
 /** What one fill of an order was. */
@@ -190,7 +217,7 @@ export interface AccountStatusMessage {
     mode?: AccountMode
     brokerSlug?: string
     platformBrokerSlug?: string
-    /** The stream the status is about: `quotes`, `orders` or `positions`. */
+    /** The stream the status is about: `quotes`, `bars`, `orders` or `positions`. */
     channel?: StreamChannelValue
     since?: Date
     state: Tolerant<'connecting' | 'open' | 'reconnecting' | 'closed'>
@@ -246,6 +273,28 @@ export interface ErrorMessage {
     [field: string]: unknown
 }
 
+/**
+ * Something that happened on your TradersPost account (a signal received, a trade done), from the events endpoint. Its `type` is
+ * always `app.event`, so that a `switch` on `type` still narrows; `messageType` is the `type` the server sent (`signal`, `trade`,
+ * ...). New kinds and new `event` values are added over time. A repeat has the same `eventId`; a missed event is not sent again.
+ */
+export interface AppEventMessage {
+    type: 'app.event'
+    messageType: string
+    ts?: Date
+    subscriptions?: string[]
+    /** The channel: `signals`, `trades`, or a newer one. */
+    stream: Tolerant<'signals' | 'trades'>
+    /** What happened: `created`, `submitted`, `failed`, or a newer value. */
+    event: string
+    eventId: string
+    accountId: string
+    occurredAt: Date
+    /** The ids to read it with over REST, and whatever else the event carries; the names are camelCase. */
+    data: Record<string, unknown>
+    [field: string]: unknown
+}
+
 /** A message of a type this version of the SDK does not know: never an error, the raw JSON is here for you. */
 export interface UnknownMessage {
     type: 'unknown'
@@ -260,6 +309,7 @@ export type ServerMessage =
     | UnsubscribedMessage
     | ModifiedMessage
     | QuoteMessage
+    | BarMessage
     | OrderMessage
     | PositionMessage
     | SnapshotMessage
@@ -269,6 +319,7 @@ export type ServerMessage =
     | ReauthorizedMessage
     | GoodbyeMessage
     | ErrorMessage
+    | AppEventMessage
     | UnknownMessage
 
 /** The stream's own news, which the server never sends. Their `type` starts with `stream.`. */

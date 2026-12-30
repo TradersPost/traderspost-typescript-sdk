@@ -259,7 +259,15 @@
                         "underlying_symbol": null,
                         "strike_price": null,
                         "option_type": null,
-                        "expiration_date": null
+                        "expiration_date": null,
+                        "cost_basis": null,
+                        "lastday_price": null,
+                        "unrealized_intraday_pl": null,
+                        "value_currency": "USD",
+                        "point_value": "1",
+                        "min_move": "0.01",
+                        "asset_id": "BTC-USD",
+                        "ticker_id": null
                     }
                 ],
                 "ts": "2026-12-20T13:03:37.398Z"
@@ -299,7 +307,11 @@
                     "mark": null,
                     "quoted_at": "2026-12-20T13:03:38.060Z",
                     "status": "realtime",
-                    "source": "Crypto.com"
+                    "source": "Crypto.com",
+                    "point_value": "1",
+                    "min_move": "0.01",
+                    "base_min_move": null,
+                    "account_conversion": null
                 },
                 "ts": "2026-12-20T13:03:38.175Z"
             },
@@ -479,7 +491,11 @@
                     "mark": null,
                     "quoted_at": "2026-12-20T13:03:40.475Z",
                     "status": "realtime",
-                    "source": "Crypto.com"
+                    "source": "Crypto.com",
+                    "point_value": "1",
+                    "min_move": "0.01",
+                    "base_min_move": null,
+                    "account_conversion": null
                 },
                 "ts": "2026-12-20T13:03:40.590Z"
             },
@@ -1021,7 +1037,15 @@
                     "side": "long",
                     "quantity": "0.0029925",
                     "closed": false,
-                    "average_entry_price": null
+                    "average_entry_price": null,
+                    "cost_basis": null,
+                    "lastday_price": null,
+                    "unrealized_intraday_pl": null,
+                    "value_currency": "USD",
+                    "point_value": "1",
+                    "min_move": "0.01",
+                    "asset_id": "BTC-USD",
+                    "ticker_id": null
                 },
                 "ts": "2026-12-20T13:03:48.150Z"
             },
@@ -1289,6 +1313,94 @@
                 "closed": true,
                 "quantity": "0",
                 "average_entry_price": null
+            }
+        },
+        {
+            "name": "bar.forming",
+            "endpoint": "market",
+            "origin": "captured",
+            "frame": {
+                "type": "bar",
+                "subscriptions": [
+                    "sub_1"
+                ],
+                "source": {
+                    "connection_account_id": "00000000-0000-4000-8000-000000000002",
+                    "mode": "live",
+                    "broker_slug": "crypto-com",
+                    "platform_broker_slug": "crypto-com"
+                },
+                "data": {
+                    "symbol": "BTC-USD",
+                    "timeframe": "1m",
+                    "session": "continuous",
+                    "time": "2026-12-28T07:15:00Z",
+                    "open": "47949.68",
+                    "high": "47949.68",
+                    "low": "47888",
+                    "close": "47891.28",
+                    "volume": "3.0495",
+                    "closed": false
+                },
+                "ts": "2026-12-28T07:15:22.431Z"
+            },
+            "expect": {
+                "type": "bar",
+                "symbol": "BTC-USD",
+                "timeframe": "1m",
+                "session": "continuous",
+                "time": "2026-12-28T07:15:00Z",
+                "open": "47949.68",
+                "high": "47949.68",
+                "low": "47888",
+                "close": "47891.28",
+                "volume": "3.0495",
+                "closed": false,
+                "broker_slug": "crypto-com"
+            }
+        },
+        {
+            "name": "bar.closed",
+            "endpoint": "market",
+            "origin": "captured",
+            "frame": {
+                "type": "bar",
+                "subscriptions": [
+                    "sub_1"
+                ],
+                "source": {
+                    "connection_account_id": "00000000-0000-4000-8000-000000000002",
+                    "mode": "live",
+                    "broker_slug": "crypto-com",
+                    "platform_broker_slug": "crypto-com"
+                },
+                "data": {
+                    "symbol": "BTC-USD",
+                    "timeframe": "1m",
+                    "session": "continuous",
+                    "time": "2026-12-28T07:15:00Z",
+                    "open": "47949.68",
+                    "high": "47958.73",
+                    "low": "47870.95",
+                    "close": "47919.15",
+                    "volume": "7.06752",
+                    "closed": true
+                },
+                "ts": "2026-12-28T07:16:03.735Z"
+            },
+            "expect": {
+                "type": "bar",
+                "symbol": "BTC-USD",
+                "timeframe": "1m",
+                "session": "continuous",
+                "time": "2026-12-28T07:15:00Z",
+                "open": "47949.68",
+                "high": "47958.73",
+                "low": "47870.95",
+                "close": "47919.15",
+                "volume": "7.06752",
+                "closed": true,
+                "broker_slug": "crypto-com"
             }
         },
         {

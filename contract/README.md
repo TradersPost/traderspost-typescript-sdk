@@ -17,7 +17,7 @@ nine are checked against exactly the same bytes and the same expectations.
 
 - `frame` is a frame exactly as the gateway sent it on the wire (snake_case, decimals as strings), after sanitizing. The SDK recording
   a capture adds an `endpoint` to each event; that is moved out of the frame to the entry (`trading` or `market`).
-- `name` is `type[.event|.stream|.state|.code]`, with `#2`, `#3` for a repeat. Frames are in the order the gateway sent them.
+- `name` is `type[.event|.stream|.state|.code]` (`bar.forming` and `bar.closed` for a bar), with `#2`, `#3` for a repeat. Frames are in the order the gateway sent them.
 - `origin` is `captured` (a frame of a real session) or `observed` (the gateway was seen to send it in a real session, but only the
   decoded fields were logged, so the frame is written back in wire form; `note` says how).
 - `expect` is what every SDK asserts about the frame once it is read as its typed message. **Written once, tested in all nine.**
@@ -25,7 +25,7 @@ nine are checked against exactly the same bytes and the same expectations.
 Content: one clean session of an Alpaca paper account streaming orders and positions (hello, subscribe answer, an orders and a positions
 snapshot with `reason`/`part`/`parts`/`as_of`, the lifecycle of orders created, updated, replaced, canceled and filled with their `fill`,
 a position change with a null `average_entry_price` and the same position with `closed: true`), a market session streaming `BTC-USD`
-quotes (the quote source is a crypto account of the user who captured it: the only other account kept, and only on the market endpoint),
+quotes and, from a later session, a forming and a closed 1-minute `BTC-USD` bar (their source is a crypto account of the user who captured it: the only other account kept, and only on the market endpoint),
 the `account.status` states `connecting` and `open`, and the `not_found` error `Unknown account.` (the socket stays open). The one
 frame the real session never produced and that is therefore not here is an order `partially_filled`.
 
@@ -42,6 +42,7 @@ object (`seq` and the counts are numbers, everything else is text, `null` where 
 | `order` | `event`, `seq`, `id`, `status`, `symbol`, `quantity`, `filled_quantity`, `fill_price` (null without a `fill`) |
 | `position` | `seq`, `symbol`, `side`, `closed`, `quantity`, `average_entry_price` |
 | `quote` | `symbol`, `bid`, `ask`, `broker_slug` (of the source) |
+| `bar` | `symbol`, `timeframe`, `session`, `time` (as the wire writes it, in seconds), `open`, `high`, `low`, `close`, `volume`, `closed` (a boolean), `broker_slug` (of the source) |
 | `account.status` | `state`, `channel` |
 | `error` | `code`, `message` |
 
@@ -76,7 +77,7 @@ bin/dev sdk:frames
 
 `sdk:sanitize-frames` drops what is not a wire frame (the SDK's own `stream.connected` and the like), drops every frame and every
 `accounts` entry of an account that is not named by `--keep` (`broker:mode`, or `broker:mode@endpoint` for one endpoint only), keeps the
-first two quotes, replaces **every** UUID by `00000000-0000-4000-8000-0000000000NN` and every session id by `ses_000000000000000000NN`,
+first two quotes and one forming and one closed bar, replaces **every** UUID by `00000000-0000-4000-8000-0000000000NN` and every session id by `ses_000000000000000000NN`,
 numbered in the order they first appear (so the same real id is the same placeholder, and a capture always sanitizes the same way), and
 carries over the `expect` of a frame of the same name and the `observed` frames of the existing file. A frame with no `expect` fails the
 check: write what every SDK must assert about it. The file is only written when the audit finds nothing.
@@ -88,18 +89,19 @@ string of 32 or more letters and digits, and a frame that still carries `endpoin
 ## OAuth: `oauth-vectors.json` and the OAuth part of `server.js`
 
 `oauth-vectors.json` is the OAuth counterpart of `real-frames.json`: **one** set of facts every SDK's OAuth tests read (the PKCE pair of
-RFC 7636, the seven scopes and the default six, what a redirect URL must give for each of the callback cases, and the `Authorization`
+RFC 7636, the eight scopes and the default six, what a redirect URL must give for each of the callback cases, and the `Authorization`
 header of a `client_secret_basic` request for a client id and secret that need encoding). The file is copied into each SDK's tests by
 `bin/dev sdk:generate` (`--check` fails when a copy differs); edit only `sdks/contract/oauth-vectors.json`.
 
-`server.js` also plays the authorization server: `/.well-known/*`, `/oauth/register` (JSON only) and `/oauth/token`. Its test values:
+`server.js` also plays the authorization server: `/.well-known/*`, `/oauth/register` (JSON only), `/oauth/token` and `/oauth/revoke`. Its test values:
 
 | Value | Meaning |
 |---|---|
 | client `contract-public`, `contract-confidential` (secret `contract-secret`), `contract-limited` | a public app, an app with a secret (body or Basic), an app that always gets `429` with `Retry-After: 1` |
 | code `contract-code`, `contract-used-code` | a good code, a used one (`invalid_grant`) |
 | refresh token `contract-refresh`, `contract-revoked` | a good one (answers `contract-refresh-2`), a revoked one |
-| refresh token `contract-rot-<chain>.<n>` | a rotating chain: each is good once and answers `.<n+1>`; using an old one revokes the chain; `/__reset` clears the chains |
+| refresh token `contract-rot-<chain>.<n>` | a rotating chain: each is good once and answers `.<n+1>`; using an old one revokes the chain; revoking any of them ends the chain; `/__reset` clears the chains |
+| revoked token `contract-other-client` | a token of another client: `invalid_grant` at `/oauth/revoke`; any other token is a 200, known or not |
 
 A refresh may ask only for scopes within the grant (`read:account read:trading`).
 

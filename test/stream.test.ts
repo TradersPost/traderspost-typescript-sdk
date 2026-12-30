@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { WebSocket as WS, WebSocketServer } from 'ws'
 import {
     ApiError,
+    appEvents,
     ConfigurationError,
     InvalidArgumentError,
     PermissionDeniedError,
@@ -195,7 +196,11 @@ function sessionOf(n: number): StreamingSession {
 
     return {
         subprotocol: 'traderspost.v1',
-        endpoints: { market: endpoint('market'), trading: endpoint('trading') },
+        endpoints: {
+            market: endpoint('market'),
+            trading: endpoint('trading'),
+            events: endpoint('events'),
+        },
         accounts: [],
         limits: {
             maxConnections: 2,
@@ -1410,7 +1415,7 @@ test('orders or positions without a trading endpoint end the stream at once with
     assert.equal(error.endpoint, 'trading')
     assert.match(error.message, /no trading endpoint/)
     assert.match(error.message, /stream:trading/)
-    assert.match(error.message, /Paper account carries quotes only/)
+    assert.match(error.message, /Paper account carries quotes and bars only/)
     assert.doesNotMatch(error.message, /cannot stream|accounts is empty/)
     assert.equal(only.sockets.length, 0)
 
@@ -1742,6 +1747,158 @@ test('quotes are conflated only between the same subscriptions, and never past a
         'sub_1:102',
         'unsubscribed',
         'sub_1:104',
+    ])
+    await h.stream.close()
+})
+
+const bar = (time: string, close: string, closed = false, extra = {}) => ({
+    type: 'bar',
+    ts: '2026-01-02T15:04:06Z',
+    subscriptions: ['sub_1'],
+    source: { source: 'massive' },
+    data: {
+        symbol: 'AAPL',
+        timeframe: '1m',
+        session: 'regular',
+        time,
+        open: '189.10',
+        high: '189.40',
+        low: '189.00',
+        close,
+        volume: null,
+        closed,
+        ...extra,
+    },
+})
+
+const BARS = {
+    channels: ['bars' as const],
+    symbols: ['AAPL'],
+    timeframe: '1m' as const,
+}
+
+test('bars are subscribed to on the market endpoint with their timeframe and session, again after a reconnect', async () => {
+    const h = harness({
+        subscriptions: [{ ...BARS, session: 'extended', accounts: ['a1'] }],
+    })
+    await settle()
+    assert.equal(h.sockets.length, 1)
+    const expected = {
+        op: 'subscribe',
+        id: 's1',
+        channels: ['bars'],
+        symbols: ['AAPL'],
+        timeframe: '1m',
+        session: 'extended',
+        accounts: ['a1'],
+    }
+    h.hello(h.sockets[0]!)
+    await settle()
+    assert.deepEqual(h.sockets[0]!.commands('subscribe'), [expected])
+
+    h.sockets[0]!.drop(1006)
+    await h.clock.advance(60_000)
+    h.hello(h.sockets[1]!)
+    await settle()
+    assert.deepEqual(h.sockets[1]!.commands('subscribe'), [
+        { ...expected, id: 's2' },
+    ])
+    await h.stream.close()
+})
+
+test('a bars subscription needs symbols and a timeframe', () => {
+    for (const [request, message] of [
+        [{ ...BARS, symbols: [] }, 'A bars subscription needs symbols.'],
+        [
+            { ...BARS, timeframe: undefined },
+            'A bars subscription needs a timeframe.',
+        ],
+    ] as const) {
+        assert.throws(() => harness({ subscriptions: [request as never] }), {
+            name: 'InvalidArgumentError',
+            message,
+        })
+    }
+})
+
+test('a quotes subscription does not send a timeframe', async () => {
+    const h = harness({
+        subscriptions: [{ ...QUOTES, timeframe: '1m', session: 'regular' }],
+    })
+    await settle()
+    h.hello(h.sockets[0]!)
+    await settle()
+    const sent = h.sockets[0]!.commands('subscribe')[0]!
+    assert.equal('timeframe' in sent, false)
+    assert.equal('session' in sent, false)
+    await h.stream.close()
+})
+
+test('a bar comes out as the REST bar with its series; one without its data is an unknown event', async () => {
+    const h = harness({ subscriptions: [BARS] })
+    await settle()
+    h.hello(h.sockets[0]!)
+    h.sockets[0]!.say(bar('2026-01-02T15:04:00Z', '189.20'))
+    h.sockets[0]!.say({ ...bar('x', '1'), data: { symbol: 'AAPL' } })
+    await settle()
+
+    const event = h.of('bar')[0]!
+
+    if (event.type !== 'bar') {
+        assert.fail('a bar')
+    }
+
+    assert.equal(event.endpoint, 'market')
+    assert.deepEqual(event.data, {
+        symbol: 'AAPL',
+        timeframe: '1m',
+        session: 'regular',
+        time: new Date('2026-01-02T15:04:00Z'),
+        open: '189.10',
+        high: '189.40',
+        low: '189.00',
+        close: '189.20',
+        volume: null,
+        closed: false,
+    })
+    assert.equal(h.of('unknown').length, 1)
+    await h.stream.close()
+})
+
+test('an unread bar is replaced only by a newer state of the same bar', async () => {
+    const h = harness({ subscriptions: [BARS] })
+    const iterator = h.stream[Symbol.asyncIterator]()
+    await settle()
+    h.hello(h.sockets[0]!)
+
+    for (const message of [
+        bar('2026-01-02T15:04:00Z', '1'),
+        bar('2026-01-02T15:04:00Z', '2'),
+        bar('2026-01-02T15:04:00Z', '3', true),
+        bar('2026-01-02T15:05:00Z', '4'),
+        bar('2026-01-02T15:05:00Z', '5', false, { timeframe: '5m' }),
+        bar('2026-01-02T15:05:00Z', '6'),
+    ]) {
+        h.sockets[0]!.say(message)
+    }
+
+    await settle()
+    const seen: string[] = []
+
+    for (let n = 0; n < 5; n++) {
+        const event = (await iterator.next()).value as StreamEvent
+
+        if (event.type === 'bar') {
+            seen.push(
+                `${event.data.timeframe} ${event.data.time.toISOString().slice(11, 16)} ${event.data.close} ${event.data.closed}`,
+            )
+        }
+    }
+
+    assert.deepEqual(seen, [
+        '1m 15:04 3 true',
+        '1m 15:05 6 false',
+        '5m 15:05 5 false',
     ])
     await h.stream.close()
 })
@@ -2947,6 +3104,21 @@ function factsOf(event: StreamEvent): Record<string, unknown> {
                 ask: event.data.ask,
                 broker_slug: event.source.brokerSlug,
             }
+        case 'bar':
+            return {
+                type: event.type,
+                symbol: event.data.symbol,
+                timeframe: event.data.timeframe,
+                session: event.data.session,
+                time: event.data.time.toISOString().replace('.000Z', 'Z'),
+                open: event.data.open,
+                high: event.data.high,
+                low: event.data.low,
+                close: event.data.close,
+                volume: event.data.volume,
+                closed: event.data.closed,
+                broker_slug: event.source.brokerSlug,
+            }
         case 'account.status':
             return {
                 type: event.type,
@@ -4048,4 +4220,186 @@ test('onListenerError and random that are methods of the options are called on t
     assert.equal(options.errors.length, 1)
     assert.equal(stream.options.random!(), 1)
     await stream.close()
+})
+
+// ------------------------------------------------------------------------------------------------------- app events
+
+const APP_EVENT = {
+    ts: '2026-01-02T15:04:05.482Z',
+    subscriptions: ['s1'],
+    event_id: '01948a2e-7c31-7d5a-9b64-2f1e8c0a9d37',
+    account_id: '0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21',
+    occurred_at: '2026-01-02T15:04:05Z',
+}
+
+const SIGNAL = {
+    ...APP_EVENT,
+    type: 'signal',
+    stream: 'signals',
+    event: 'created',
+    data: { id: 'sig-1', webhook_id: 'hook-1' },
+}
+
+const TRADE = {
+    ...APP_EVENT,
+    type: 'trade',
+    stream: 'trades',
+    event: 'submitted',
+    data: {
+        id: '8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15',
+        subscription_id: '5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148',
+        strategy_id: '2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2',
+        status: 'submitted',
+    },
+}
+
+const NEW_KIND = {
+    ...APP_EVENT,
+    type: 'strategy',
+    stream: 'strategies',
+    event: 'paused',
+    data: { id: 'str-1', paused_by: { user_id: 'u1' } },
+}
+
+test('app events connect to the events endpoint with its ticket, subscribe to their channels only, and come out typed', async () => {
+    const h = harness({ subscriptions: [appEvents()] })
+    await settle()
+
+    assert.equal(h.sockets.length, 1)
+    const socket = h.sockets[0]!
+    assert.equal(socket.url, 'wss://stream.example/events')
+    assert.deepEqual(socket.protocols, [
+        'traderspost.v1',
+        'ticket.events-ticket-1',
+    ])
+
+    h.hello(socket)
+    await settle()
+    assert.deepEqual(socket.commands('subscribe'), [
+        { op: 'subscribe', id: 's1', channels: ['signals', 'trades'] },
+    ])
+
+    socket.say(SIGNAL)
+    socket.say(TRADE)
+    socket.say(NEW_KIND)
+    await settle()
+
+    const events = h.of('app.event') as Extract<
+        StreamEvent,
+        { type: 'app.event' }
+    >[]
+    assert.deepEqual(
+        events.map(event => [event.messageType, event.stream, event.event]),
+        [
+            ['signal', 'signals', 'created'],
+            ['trade', 'trades', 'submitted'],
+            ['strategy', 'strategies', 'paused'],
+        ],
+    )
+    assert.equal(events[0]!.endpoint, 'events')
+    assert.equal(events[0]!.eventId, APP_EVENT.event_id)
+    assert.equal(events[0]!.accountId, APP_EVENT.account_id)
+    assert.deepEqual(events[0]!.occurredAt, new Date(APP_EVENT.occurred_at))
+    assert.deepEqual(events[0]!.ts, new Date(APP_EVENT.ts))
+    assert.deepEqual(events[0]!.subscriptions, ['s1'])
+    assert.deepEqual(events[0]!.data, { id: 'sig-1', webhookId: 'hook-1' })
+    assert.deepEqual(events[1]!.data, {
+        id: TRADE.data.id,
+        subscriptionId: TRADE.data.subscription_id,
+        strategyId: TRADE.data.strategy_id,
+        status: 'submitted',
+    })
+    assert.deepEqual(events[2]!.data, {
+        id: 'str-1',
+        pausedBy: { userId: 'u1' },
+    })
+    await h.stream.close()
+})
+
+test('a frame without every member of an app event stays unknown', async () => {
+    const h = harness({ subscriptions: [appEvents()] })
+    await settle()
+    h.hello(h.sockets[0]!)
+
+    for (const member of [
+        'event_id',
+        'stream',
+        'event',
+        'account_id',
+        'occurred_at',
+        'data',
+    ]) {
+        h.sockets[0]!.say({ ...TRADE, [member]: undefined })
+    }
+
+    await settle()
+    assert.equal(h.of('app.event').length, 0)
+    assert.equal(h.of('unknown').length, 6)
+    await h.stream.close()
+})
+
+test('app events can name a new channel, share the session with other endpoints, and go without their accounts', async () => {
+    const h = harness({
+        subscriptions: [
+            appEvents(['strategies']),
+            { channels: ['orders', 'trades'], accounts: ['a1'] },
+        ],
+    })
+    await settle()
+
+    assert.equal(h.sessions(), 1)
+    const events = h.sockets.find(socket => socket.url.endsWith('/events'))!
+    h.hello(events)
+    await settle()
+    assert.deepEqual(events.commands('subscribe'), [
+        { op: 'subscribe', id: 's1', channels: ['strategies'] },
+        { op: 'subscribe', id: 's2', channels: ['trades'] },
+    ])
+    await h.stream.close()
+})
+
+test('app events are not dropped when the reader is slow', async () => {
+    const h = harness({ subscriptions: [appEvents()], maxQueue: 1 })
+    await settle()
+    const read = h.stream[Symbol.asyncIterator]()
+    h.hello(h.sockets[0]!)
+    h.sockets[0]!.say(SIGNAL)
+    h.sockets[0]!.say(TRADE)
+    h.sockets[0]!.say(NEW_KIND)
+    await settle()
+
+    const types: string[] = []
+
+    while (types.length < 3) {
+        const next = await read.next()
+
+        if (!next.done && next.value.type === 'app.event') {
+            types.push(next.value.messageType)
+        }
+    }
+
+    assert.deepEqual(types, ['signal', 'trade', 'strategy'])
+    assert.equal(h.of('stream.gap').length, 0)
+    await h.stream.close()
+})
+
+test('a session without an events endpoint says which scope the token needs', async () => {
+    const h = harness({ subscriptions: [appEvents()] }, async n => {
+        const session = sessionOf(n)
+        session.endpoints.events = undefined
+
+        return session
+    })
+
+    const error = (await h.finished)!
+    assert.ok(error instanceof StreamClosedError)
+    assert.equal(error.endpoint, 'events')
+    assert.match(error.message, /stream:events/)
+    assert.throws(
+        () =>
+            createStream(async () => sessionOf(1), {
+                subscriptions: [appEvents([])],
+            }),
+        InvalidArgumentError,
+    )
 })

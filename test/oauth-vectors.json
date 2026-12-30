@@ -11,7 +11,8 @@
         "write:trading:paper",
         "write:trading:live",
         "stream:market",
-        "stream:trading"
+        "stream:trading",
+        "stream:events"
     ],
     "defaultScopes": [
         "read:account",
@@ -914,6 +915,17 @@
                 "rust": "refresh",
                 "swift": "refresh"
             },
+            "revoke": {
+                "go": "Revoke",
+                "typescript": "revoke",
+                "python": "revoke",
+                "ruby": "revoke",
+                "php": "revoke",
+                "java": "revoke",
+                "csharp": "RevokeAsync",
+                "rust": "revoke",
+                "swift": "revoke"
+            },
             "register": {
                 "go": "Register",
                 "typescript": "register",
@@ -1472,6 +1484,17 @@
                 "csharp": "StreamTrading",
                 "rust": "StreamTrading",
                 "swift": "streamTrading"
+            },
+            "stream:events": {
+                "go": "ScopeStreamEvents",
+                "typescript": "StreamEvents",
+                "python": "STREAM_EVENTS",
+                "ruby": "STREAM_EVENTS",
+                "php": "STREAM_EVENTS",
+                "java": "STREAM_EVENTS",
+                "csharp": "StreamEvents",
+                "rust": "StreamEvents",
+                "swift": "streamEvents"
             },
             "defaults": {
                 "go": "DefaultScopes",
