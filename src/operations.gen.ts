@@ -5,6 +5,10 @@ import type { Configuration } from '../generated/src/runtime';
 import type { Stream, StreamOptions } from './stream';
 import { callInit, decoded, paginate, previewed, written, csv, type KeylessRequestOptions, type Lists, type Loose, type RequestOptions } from './internal';
 
+/** The request of `bars.list`, optional properties accepting `undefined`. */
+export type BarsListRequest = Loose<Lists<api.ListConnectionAccountBarsRequest>>;
+/** The request of `bars.listMarketData`, optional properties accepting `undefined`. */
+export type BarsListMarketDataRequest = Loose<Lists<api.ListMarketDataBarsRequest>>;
 /** The request of `brokers.get`, optional properties accepting `undefined`. */
 export type BrokersGetRequest = Loose<Lists<api.GetBrokerRequest>>;
 /** The request of `brokers.getCapabilities`, optional properties accepting `undefined`. */
@@ -182,6 +186,23 @@ export interface AccountResource {
     get(options?: KeylessRequestOptions): Promise<models.AccountDetails>;
 }
 
+/** The operations of the group "Bars". */
+export interface BarsResource {
+    /**
+     * Get bars
+     *
+     * The broker's own historical candlesticks of one symbol, oldest first, read from the broker now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Needs the `read:trading` scope.
+     */
+    list(request: BarsListRequest, options?: KeylessRequestOptions): Promise<models.BarList>;
+
+    /**
+     * Get bars of a market data source
+     *
+     * Historical candlesticks of one symbol from a market data source TradersPost streams itself, oldest first: for a chart that needs no broker connection. `source` is an id of `hello.sources` on the stream (`traderspost` or `massive`). Needs the `read:trading` scope.
+     */
+    listMarketData(request: BarsListMarketDataRequest, options?: KeylessRequestOptions): Promise<models.BarList>;
+}
+
 /** The operations of the group "Brokers". */
 export interface BrokersResource {
     /**
@@ -194,7 +215,7 @@ export interface BrokersResource {
     /**
      * Get what a broker supports
      *
-     * The order types, time in force values, order classes, bracket and trailing stop support, extended hours, options, index options and futures support, shorting, fractional quantity and quotes of a broker that can be connected to the account (`{id}` is its `id` or its `slug`), so an order can be built to fit it. Needs the `read:account` scope.
+     * The order types, time in force values, order classes, bracket and trailing stop support, extended hours, options, index options and futures support, shorting, fractional quantity and quotes of a broker that can be connected to the account (`{id}` is its `id` or its `slug`), so an order can be built to fit it, and what the broker reports about accounts, positions and orders, its limits, what it does in bulk, what it streams and how it is connected, so a client knows before it asks. Needs the `read:account` scope.
      */
     getCapabilities(request: BrokersGetCapabilitiesRequest, options?: KeylessRequestOptions): Promise<models.BrokerCapabilities>;
 
@@ -681,14 +702,14 @@ export interface QuotesResource {
     /**
      * Get a quote
      *
-     * The broker's own current quote of one symbol, read from the broker now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Needs the `read:trading` scope.
+     * The current quote of one symbol from the broker connection, read now (never cached, so it counts against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Needs the `read:trading` scope.
      */
     get(request: QuotesGetRequest, options?: KeylessRequestOptions): Promise<models.Quote>;
 
     /**
      * Get quotes
      *
-     * The broker's own current quotes of up to 25 symbols in one read, read from the broker now (never cached, so it counts once against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Needs the `read:trading` scope.
+     * The current quotes of up to 25 symbols from the broker connection in one read, read now (never cached, so it counts once against the broker read limit of 60 requests a minute for each connection account, shared by every token and app of the account). Each quote is the same object as `GET .../quote`. Needs the `read:trading` scope.
      */
     list(request: QuotesListRequest, options?: KeylessRequestOptions): Promise<models.QuoteList>;
 }
@@ -1232,6 +1253,7 @@ export interface TradesResource {
 /** The TradersPost API: one property a group of operations (`client.strategies.list()`). An interface, so a test can pass an object that implements part of it. */
 export interface TradersPostClient {
     readonly account: AccountResource;
+    readonly bars: BarsResource;
     readonly brokers: BrokersResource;
     readonly connectionAccounts: ConnectionAccountsResource;
     readonly connections: ConnectionsResource;
@@ -1245,13 +1267,14 @@ export interface TradersPostClient {
     readonly subscriptions: SubscriptionsResource;
     readonly tickers: TickersResource;
     readonly trades: TradesResource;
-    /** A live stream of quotes, orders and positions over WebSockets: `for await (const event of client.stream({ subscriptions }))`. */
+    /** A live stream of quotes, bars, orders and positions over WebSockets: `for await (const event of client.stream({ subscriptions }))`. */
     stream(options?: StreamOptions): Stream;
 }
 
 /** @internal */
 export default function operations(configuration: Configuration): Omit<TradersPostClient, 'stream'> {
     const account = new api.AccountApi(configuration);
+    const bars = new api.BarsApi(configuration);
     const brokers = new api.BrokersApi(configuration);
     const connectionAccounts = new api.ConnectionAccountsApi(configuration);
     const connections = new api.ConnectionsApi(configuration);
@@ -1269,6 +1292,10 @@ export default function operations(configuration: Configuration): Omit<TradersPo
     return {
         account: {
             get: async (call) => decoded(await account.getAccountRaw(callInit(call))),
+        },
+        bars: {
+            list: async (request, call) => decoded(await bars.listConnectionAccountBarsRaw(request, callInit(call))),
+            listMarketData: async (request, call) => decoded(await bars.listMarketDataBarsRaw(request, callInit(call))),
         },
         brokers: {
             get: async (request, call) => decoded(await brokers.getBrokerRaw(request, callInit(call))),
@@ -1452,6 +1479,11 @@ export { AllowedSides } from '../generated/src/models/AllowedSides';
 export { AmountOrPercent } from '../generated/src/models/AmountOrPercent';
 export { AssetClass } from '../generated/src/models/AssetClass';
 export type { AssetSupport } from '../generated/src/models/AssetSupport';
+export type { Bar } from '../generated/src/models/Bar';
+export type { BarList } from '../generated/src/models/BarList';
+export { BarListSessionEnum } from '../generated/src/models/BarList';
+export { BarSessionChoice } from '../generated/src/models/BarSessionChoice';
+export { BarTimeframe } from '../generated/src/models/BarTimeframe';
 export type { Broker } from '../generated/src/models/Broker';
 export type { BrokerAccount } from '../generated/src/models/BrokerAccount';
 export type { BrokerAccountBalance } from '../generated/src/models/BrokerAccountBalance';
@@ -1502,6 +1534,7 @@ export type { CreateOrderInput } from '../generated/src/models/CreateOrderInput'
 export type { CreateStrategyInput } from '../generated/src/models/CreateStrategyInput';
 export type { CreateStreamingSessionInput } from '../generated/src/models/CreateStreamingSessionInput';
 export type { CreateSubscriptionInput } from '../generated/src/models/CreateSubscriptionInput';
+export type { CurrencyConversion } from '../generated/src/models/CurrencyConversion';
 export { DateRange } from '../generated/src/models/DateRange';
 export type { DeleteManyResult } from '../generated/src/models/DeleteManyResult';
 export type { DeleteResult } from '../generated/src/models/DeleteResult';

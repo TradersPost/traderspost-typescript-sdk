@@ -4,6 +4,32 @@ What changed in this SDK, newest first.
 
 ## Unreleased
 
+### 2026-12-30 (API description e043cf826781)
+
+**Breaking changes**
+
+- Positions, quotes and tickers carry the values needed for live P&L: Positions now include the point value, min move, cost basis, previous close, intraday P&L, value currency and instrument ids; quotes include the point value, min move, minimum quantity step and forex account conversion; tickers include the point value and min move. A position's unrealized P&L and market value are now null, instead of zero, when the broker does not report them, so check for null before you use them. Streamed positions and quotes carry the same new values.
+- A position's average entry price can be null: `average_entry_price` is null when the broker does not say what a position was bought at, as for a crypto wallet balance, instead of `"0"`. A future's `cost_basis` includes its point value, and a short's cost and market value are negative with every broker.
+- The quantity of a short position is negative over REST too: A position read over REST now has a negative `quantity` when its `side` is `short`, as the stream already sent it, whichever broker holds it. A program that negated the quantity of a short itself should take its absolute value first.
+- Stream quotes name their source as REST does: The `source` of a streamed quote is now `binance`, `bybit`, `crypto-com`, `kraken` or `ts`, where it was `Binance`, `Bybit`, `Crypto.com`, `Kraken` or `tradestation`. Update anything that matches the old names.
+
+**New**
+
+- The API has an app event stream: A token with the new `stream:events` scope gets `endpoints.events` in a streaming session, a WebSocket that sends app events, such as when a signal arrives or a trade is done.
+- Broker accounts include previous equity, open P&L and opened date: The broker account has `previous_equity` (`equity` minus it is the day's P&L of the account), `unrealized_pl` (the open P&L) and `opened_at` (when the account was opened at the broker). Each is null when the broker does not send it with the account.
+- Broker capabilities list every public setting of a broker: The capabilities of a broker now say what it reports about accounts, positions and orders, which limits it puts on an order, what it does in bulk, what it streams and how it is connected. When it reports neither cash nor buying power, skip the broker account call: the API refuses it for that broker. Send an asset class to get the minimum order value and the default symbol.
+- Read historical candlesticks: List the bars of a symbol from the broker of a connection account, or from the market data TradersPost holds itself. Choose a timeframe from one minute to one month, and pass `older_end` back as `end` to read further back. The capabilities of a broker say which asset classes it has bars of, to read and to stream.
+- Stream candlesticks as they form: A stream carries bars beside quotes, orders and positions. Subscribe to `bars` with symbols and a timeframe, and each message is the whole bar, with `closed` false while it is forming and true when it is over. Read the bars before it with the bars resource, from the same account or source.
+- Sign a person out: revoke a token: The OAuth helpers can now end a token at the server. Revoke the refresh token when a person signs out: it ends the whole grant, with its access tokens and open streams. Revoking an access token ends only that one. A token that has already ended is no error, so the call is safe to repeat.
+- Streams tell you when Analytics results change: The `events` endpoint has a new `analytics` channel, which says that the saved Analytics results of your account changed. Name it when you subscribe to app events: the default stays `signals` and `trades`. The event carries no figures, so read the results again when it comes.
+- The SDK streams carry app events: A stream on the `events` endpoint tells you when a signal is received and when a trade is submitted, fails, is rejected, ignored or replaced. It needs a token with the new `stream:events` scope, which an OAuth sign-in does not ask for unless you do.
+- Creating a subscription warns when its trades will wait for approval: A subscription created without auto submit turns signals into trades that wait for a person to approve them. The created subscription and its dry run now carry a list of warnings that says so.
+
+**Fixed**
+
+- The API is described as pre-stable: The API description has a 0.x version, and the README now says the API is pre-stable: until 1.0.0 a new API version can break a client.
+- Streaming orders of a TradersPost Paper account says why it is refused: Naming a TradersPost Paper account in a subscription to orders or positions is refused with the code `validation_failed` and a message saying that the account has neither stream, instead of `not_found` or `insufficient_scope`. Read its orders and positions with the REST methods.
+
 ### 2026-12-24 (API description 0cbb87a8ad0e)
 
 **Breaking changes**

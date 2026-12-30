@@ -761,6 +761,9 @@
                         "use_signal_exit_reject_after": false
                     },
                     "dropped_exit_legs": [],
+                    "warnings": [
+                        "Auto submit is off, so each trade of this subscription waits for your approval before its orders are sent."
+                    ],
                     "created_at": "2026-01-02T15:04:05Z",
                     "updated_at": "2026-01-02T15:04:05Z",
                     "app_url": "https://app.traderspost.io/app/trading/strategies/subscription/3b9e5d7a-6c42-4e18-a0f3-91d4c8e2b755/edit"
@@ -784,7 +787,10 @@
                             "auto_submit": false,
                             "allow_any_ticker": true
                         },
-                        "dropped_exit_legs": []
+                        "dropped_exit_legs": [],
+                        "warnings": [
+                            "Auto submit is off, so each trade of this subscription waits for your approval before its orders are sent."
+                        ]
                     }
                 }
             }
@@ -1263,6 +1269,7 @@
                         "name": "Paper account",
                         "channels": [
                             "quotes",
+                            "bars",
                             "orders",
                             "positions"
                         ]

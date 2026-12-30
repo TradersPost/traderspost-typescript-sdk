@@ -57,6 +57,7 @@ export type {
 export { VERSION } from './version'
 export * from './operations.gen'
 export {
+    appEvents,
     Stream,
     StreamClosedError,
     StreamReplacedError,
@@ -64,6 +65,7 @@ export {
     StreamUnavailableError,
 } from './stream'
 export type {
+    AppEventsSubscriptionRequest,
     StreamChannelName,
     StreamClock,
     StreamOptions,

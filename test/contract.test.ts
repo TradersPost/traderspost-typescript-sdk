@@ -517,6 +517,55 @@ test(
     },
 )
 
+test('revoking a refresh token ends its grant', { skip }, async () => {
+    await fetch(`${baseUrl}/__reset`)
+
+    const o = helpers({ clientId: 'contract-public' })
+    const { refreshToken } = await o.refresh({
+        refreshToken: 'contract-rot-typescript-revoke.0',
+    })
+
+    // The second call is the one an app makes that got no answer to the first.
+    await o.revoke(refreshToken)
+    await o.revoke(refreshToken)
+
+    const sent =
+        'token=contract-rot-typescript-revoke.1&client_id=contract-public'
+
+    assert.deepEqual(await bodiesTo('/oauth/revoke'), [sent, sent])
+    assert.equal(
+        (await refusalOf(o.refresh({ refreshToken }))).code,
+        'invalid_grant',
+    )
+
+    const refusal = await refusalOf(o.revoke('contract-other-client'))
+
+    assert.equal(refusal.code, 'invalid_grant')
+    assert.equal(refusal.status, 400)
+})
+
+test('a confidential app revokes with its secret', { skip }, async () => {
+    for (const clientAuth of [
+        'client_secret_post',
+        'client_secret_basic',
+    ] as const) {
+        const app = { clientId: 'contract-confidential', clientAuth }
+
+        await helpers({ ...app, clientSecret: 'contract-secret' }).revoke(
+            'contract-refresh',
+        )
+
+        const refusal = await refusalOf(
+            helpers({ ...app, clientSecret: 'wrong' }).revoke(
+                'contract-refresh',
+            ),
+        )
+
+        assert.equal(refusal.code, 'invalid_client')
+        assert.equal(refusal.status, 401)
+    }
+})
+
 test(
     'registering an app and reading the protected resource',
     { skip },

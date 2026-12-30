@@ -1,7 +1,12 @@
+import { BarFromJSON } from '../generated/src/models/Bar'
 import { OrderFromJSON } from '../generated/src/models/Order'
 import { PositionFromJSON } from '../generated/src/models/Position'
 import { QuoteFromJSON } from '../generated/src/models/Quote'
-import type { PositionChange, ServerMessage } from './stream-types'
+import type {
+    AppEventMessage,
+    PositionChange,
+    ServerMessage,
+} from './stream-types'
 
 /** The members of a message that are times; the wire sends them as ISO 8601 text, the SDK hands them over as `Date`, as REST does. */
 const TIMES = new Set(['ts', 'since', 'asOf', 'expiresAt'])
@@ -74,6 +79,48 @@ export function decode(
     }
 }
 
+/**
+ * A frame of a type no other message claims, read by its shape, so that a new kind of app event needs no new SDK. `undefined` for a
+ * frame that is not one.
+ */
+export function decodeAppEvent(
+    type: string,
+    raw: Record<string, unknown>,
+): AppEventMessage | undefined {
+    const {
+        event_id: eventId,
+        stream,
+        event,
+        account_id: accountId,
+        occurred_at: occurred,
+        data,
+    } = raw
+
+    if (
+        typeof eventId !== 'string' ||
+        typeof stream !== 'string' ||
+        typeof event !== 'string' ||
+        typeof accountId !== 'string' ||
+        typeof occurred !== 'string' ||
+        !isObject(data)
+    ) {
+        return undefined
+    }
+
+    const occurredAt = new Date(occurred)
+
+    if (Number.isNaN(occurredAt.getTime())) {
+        return undefined
+    }
+
+    return {
+        ...(camelize(raw) as AppEventMessage),
+        type: 'app.event',
+        messageType: type,
+        occurredAt,
+    }
+}
+
 /** An order as the REST converter reads it: a broker that reports no `legs` has none. */
 function orderOf(
     order: Record<string, unknown>,
@@ -93,6 +140,19 @@ function convert(
                 ? ({
                       ...(camelize(rest) as object),
                       data: QuoteFromJSON(data),
+                  } as ServerMessage)
+                : undefined
+        case 'bar':
+            // The REST bar, and beside it what names the series (`symbol`, `timeframe`, `session`) and `closed`.
+            return isObject(data) &&
+                typeof data['symbol'] === 'string' &&
+                typeof data['closed'] === 'boolean'
+                ? ({
+                      ...(camelize(rest) as object),
+                      data: {
+                          ...(camelize(data) as object),
+                          ...BarFromJSON(data),
+                      },
                   } as ServerMessage)
                 : undefined
         case 'order':

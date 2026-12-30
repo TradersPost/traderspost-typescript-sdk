@@ -253,8 +253,9 @@ test('the default scopes are the ones of the API', () => {
         Object.values(Scope).filter(value => typeof value === 'string'),
         vectors.scopes,
     )
-    assert.equal(vectors.scopes.length, 7)
+    assert.equal(vectors.scopes.length, 8)
     assert.ok(!Scope.defaults().includes('write:trading:live'))
+    assert.ok(!Scope.defaults().includes('stream:events'))
 })
 
 test('an authorization request carries PKCE and a state', async () => {
@@ -495,6 +496,38 @@ test('a refresh keeps the old refresh token when the answer has none and can ask
             assert.equal(set.refreshToken, 'r1')
         },
     )
+})
+
+test('a revoke needs no body in the answer and goes to the announced endpoint', async () => {
+    await withFake(200, '', async server => {
+        await oauth(server).revoke('r1')
+
+        server.reply = `{"issuer":"${server.url}","revocation_endpoint":"${server.url}/elsewhere"}`
+        const announced = await oauth(server).discover()
+
+        server.reply = 'not json'
+        await oauth(server, withMetadata({}, announced)).revoke('r1')
+
+        assert.deepEqual(
+            server.seen
+                .filter(({ method }) => method === 'POST')
+                .map(({ path, body }) => [path, body]),
+            [
+                ['/oauth/revoke', 'token=r1&client_id=app-1'],
+                ['/elsewhere', 'token=r1&client_id=app-1'],
+            ],
+        )
+
+        server.status = 307
+        server.headers.Location = '/oauth/token'
+        const refusal = await rejectsWith(
+            oauth(server).revoke('r1'),
+            OAuthError,
+        )
+
+        assert.equal(refusal.code, OAuthErrorCode.BadResponse)
+        assert.equal(refusal.status, 307)
+    })
 })
 
 test('an error of the token endpoint is an OAuthError with the status, the challenge and the wait', async () => {
@@ -857,6 +890,7 @@ test('every address is https, and http only for the machine you are on', () => {
         'authorizationEndpoint',
         'tokenEndpoint',
         'registrationEndpoint',
+        'revocationEndpoint',
     ] as const) {
         assert.throws(
             () =>
@@ -883,6 +917,7 @@ test('every address is https, and http only for the machine you are on', () => {
         'authorizationEndpoint',
         'tokenEndpoint',
         'registrationEndpoint',
+        'revocationEndpoint',
     ] as const) {
         assert.throws(
             () =>
@@ -1361,6 +1396,7 @@ test('a blank or missing endpoint of the description keeps the endpoint that was
             tokenEndpoint: 'https://mine.example/token',
             authorizationEndpoint: 'https://mine.example/authorize',
             registrationEndpoint: 'https://mine.example/register',
+            revocationEndpoint: 'https://mine.example/revoke',
         },
         {
             ...emptyMetadata,
@@ -1371,6 +1407,7 @@ test('a blank or missing endpoint of the description keeps the endpoint that was
 
     assert.equal(merged.tokenEndpoint, 'https://mine.example/token')
     assert.equal(merged.registrationEndpoint, 'https://mine.example/register')
+    assert.equal(merged.revocationEndpoint, 'https://mine.example/revoke')
     assert.equal(
         merged.authorizationEndpoint,
         'https://theirs.example/authorize',
@@ -1392,6 +1429,7 @@ test('an address with user information, a backslash, a space or a control charac
             { tokenEndpoint: bad },
             { authorizationEndpoint: bad },
             { registrationEndpoint: bad },
+            { revocationEndpoint: bad },
         ]) {
             try {
                 new OAuth({ clientId: 'a', ...config })
@@ -1422,6 +1460,10 @@ test('a missing or empty refresh token, code or verifier is an invalid argument 
         for (const refreshToken of [undefined, '', null, 7]) {
             await rejectsWith(
                 o.refresh({ refreshToken } as never),
+                InvalidArgumentError,
+            )
+            await rejectsWith(
+                o.revoke(refreshToken as never),
                 InvalidArgumentError,
             )
         }
@@ -1676,6 +1718,7 @@ test('the addresses table: every address is accepted or refused as a base URL an
             'authorizationEndpoint',
             'tokenEndpoint',
             'registrationEndpoint',
+            'revocationEndpoint',
         ] as const
 
         for (const field of fields) {
@@ -1919,6 +1962,7 @@ test('the api manifest: every public name of this language exists, and the test 
         'parseCallback': 'parseCallback',
         'exchange': 'exchange',
         'refresh': 'refresh',
+        'revoke': 'revoke',
         'register': 'register',
         'clientMetadataDocumentJson': 'json',
         'defaultScopes': 'defaults',
@@ -1972,6 +2016,7 @@ test('the api manifest: every public name of this language exists, and the test 
         'parseCallback': { parseCallback },
         'exchange': OAuth.prototype,
         'refresh': OAuth.prototype,
+        'revoke': OAuth.prototype,
         'register': OAuth.prototype,
         'clientMetadataDocumentJson': ClientMetadataDocument.prototype,
         'defaultScopes': Scope,
@@ -2095,6 +2140,7 @@ test('register and discover need no clientId; the calls that do say so', async (
             helpers.refresh({ refreshToken: 'r' }),
             InvalidArgumentError,
         )
+        await rejectsWith(helpers.revoke('r'), InvalidArgumentError)
         await rejectsWith(
             helpers.exchange({
                 code: 'c',

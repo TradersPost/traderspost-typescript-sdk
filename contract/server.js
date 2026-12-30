@@ -166,6 +166,7 @@ const OAUTH_SCOPES = [
     'write:trading:live',
     'stream:market',
     'stream:trading',
+    'stream:events',
 ]
 
 // What the contract grant carries: a refresh may ask for less, never for more.
@@ -281,6 +282,12 @@ function oauthMetadata(origin) {
         authorization_endpoint: origin + '/oauth/authorize',
         token_endpoint: origin + '/oauth/token',
         registration_endpoint: origin + '/oauth/register',
+        revocation_endpoint: origin + '/oauth/revoke',
+        revocation_endpoint_auth_methods_supported: [
+            'none',
+            'client_secret_post',
+            'client_secret_basic',
+        ],
         scopes_supported: OAUTH_SCOPES,
         response_types_supported: ['code'],
         grant_types_supported: ['authorization_code', 'refresh_token'],
@@ -551,10 +558,11 @@ function oauthCodeGrant(response, form) {
 // Refresh tokens that rotate, as the server's do: `contract-rot-<chain>.<n>` is good once, answers `contract-rot-<chain>.<n+1>`, and
 // using an old one again revokes the whole chain. Every test names its own <chain>, so none shares state with another.
 const rotations = new Map()
+const ROTATING_TOKEN = /^contract-rot-([A-Za-z0-9_-]+)\.(\d+)$/
 
 // Looks at a rotating token: null for any other token; else whether it is good, and `spend()` to use it up (an old one revokes the chain).
 function oauthRotation(token) {
-    const match = /^contract-rot-([A-Za-z0-9_-]+)\.(\d+)$/.exec(token || '')
+    const match = ROTATING_TOKEN.exec(token || '')
     if (match === null) return null
     const chain = rotations.get(match[1]) || { current: 0, revoked: false }
     rotations.set(match[1], chain)
@@ -613,7 +621,9 @@ function oauthRefreshGrant(response, form) {
     })
 }
 
-function oauthToken(request, response, raw, headers) {
+// The half of a call that the token and the revocation endpoint share (ClientEndpoint): the form, the client and the refusals. `answer` gets
+// the form of a client that is not over its limit.
+function oauthClientCall(request, response, raw, headers, answer) {
     let basic = false
     try {
         if (
@@ -631,7 +641,6 @@ function oauthToken(request, response, raw, headers) {
         const authorization = headers.authorization || ''
         basic = /^\s*Basic(\s|$)/i.test(authorization)
         if (basic) withBasicCredentials(form, authorization)
-        const grant = required(form, 'grant_type')
         const clientId = required(form, 'client_id')
         if (clientId === 'contract-limited') {
             throw new OAuthRefusal(
@@ -641,23 +650,7 @@ function oauthToken(request, response, raw, headers) {
                 { 'Retry-After': '1' },
             )
         }
-        if (!['authorization_code', 'refresh_token'].includes(grant)) {
-            throw new OAuthRefusal(
-                400,
-                'unsupported_grant_type',
-                'The grant type is not supported.',
-            )
-        }
-        const resource = optional(form, 'resource')
-        if (resource !== null && !acceptsResource(resource)) {
-            throw new OAuthRefusal(
-                400,
-                'invalid_target',
-                'The resource is not valid.',
-            )
-        }
-        if (grant === 'authorization_code') oauthCodeGrant(response, form)
-        else oauthRefreshGrant(response, form)
+        answer(form)
     } catch (refusal) {
         if (!(refusal instanceof OAuthRefusal)) throw refusal
         oauthError(
@@ -674,6 +667,44 @@ function oauthToken(request, response, raw, headers) {
                 : refusal.extra,
         )
     }
+}
+
+function oauthToken(response, form) {
+    const grant = required(form, 'grant_type')
+    if (!['authorization_code', 'refresh_token'].includes(grant)) {
+        throw new OAuthRefusal(
+            400,
+            'unsupported_grant_type',
+            'The grant type is not supported.',
+        )
+    }
+    const resource = optional(form, 'resource')
+    if (resource !== null && !acceptsResource(resource)) {
+        throw new OAuthRefusal(
+            400,
+            'invalid_target',
+            'The resource is not valid.',
+        )
+    }
+    if (grant === 'authorization_code') oauthCodeGrant(response, form)
+    else oauthRefreshGrant(response, form)
+}
+
+// A token the server does not know is a 200 too. `contract-other-client` is a token of another client. A rotating refresh token ends its
+// chain, so a renewal with any token of the chain is refused after it.
+function oauthRevoke(response, form) {
+    const token = required(form, 'token')
+    authenticateClient(form)
+    if (token === 'contract-other-client') {
+        throw new OAuthRefusal(
+            400,
+            'invalid_grant',
+            'The token was issued to another client.',
+        )
+    }
+    const match = ROTATING_TOKEN.exec(token)
+    if (match !== null) rotations.set(match[1], { current: 0, revoked: true })
+    oauthSend(response, 200, {})
 }
 
 // Answers the OAuth endpoints; false for any other path.
@@ -697,7 +728,13 @@ function oauth(request, response, url, raw, headers) {
     } else if (url.pathname === '/oauth/register' && post) {
         oauthRegister(request, response, raw)
     } else if (url.pathname === '/oauth/token' && post) {
-        oauthToken(request, response, raw, headers)
+        oauthClientCall(request, response, raw, headers, form =>
+            oauthToken(response, form),
+        )
+    } else if (url.pathname === '/oauth/revoke' && post) {
+        oauthClientCall(request, response, raw, headers, form =>
+            oauthRevoke(response, form),
+        )
     } else {
         return false
     }

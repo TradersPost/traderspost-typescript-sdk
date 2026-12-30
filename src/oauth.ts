@@ -28,6 +28,7 @@ export const SCOPES = [
     'write:trading:live',
     'stream:market',
     'stream:trading',
+    'stream:events',
 ] as const
 
 /**
@@ -49,9 +50,14 @@ export const Scope = {
     WriteTradingLive: 'write:trading:live',
     StreamMarket: 'stream:market',
     StreamTrading: 'stream:trading',
-    /** Everything except trading with real money, which an app asks for on purpose with `Scope.WriteTradingLive`. */
+    /** App events (signals, trades). Not a default: a server without it refuses the whole sign-in. */
+    StreamEvents: 'stream:events',
+    /** Everything except trading with real money and app events, which an app asks for on purpose (`Scope.WriteTradingLive`, `Scope.StreamEvents`). */
     defaults: (): Scope[] =>
-        SCOPES.filter(scope => scope !== 'write:trading:live'),
+        SCOPES.filter(
+            scope =>
+                scope !== 'write:trading:live' && scope !== 'stream:events',
+        ),
 } as const
 
 /** The codes of an {@link OAuthError} that the client itself finds (the server's codes are those of RFC 6749). */
@@ -117,7 +123,7 @@ export class OAuthError extends TradersPostError {
     }
 }
 
-/** How a confidential app proves itself at the token endpoint. */
+/** How a confidential app proves itself at the token and revocation endpoints. */
 export type ClientAuthMethod =
     | 'none'
     | 'client_secret_post'
@@ -136,6 +142,8 @@ export interface OAuthMetadata {
     tokenEndpointAuthMethodsSupported: string[]
     authorizationResponseIssParameterSupported: boolean
     clientIdMetadataDocumentSupported: boolean
+    /** Optional, so a description written before it existed still compiles; {@link OAuth.discover} always sets it. */
+    revocationEndpoint?: string | undefined
 }
 
 /** The API's description as a resource (RFC 9728); a field the server left out is `''` or `[]`. */
@@ -148,8 +156,8 @@ export interface ProtectedResourceMetadata {
 
 export interface OAuthConfig {
     /**
-     * The API address; default `https://api.traderspost.io`. The token and registration endpoints are found under it unless named
-     * below. Trailing slashes are removed, and the issuer of the server's description must equal what remains.
+     * The API address; default `https://api.traderspost.io`. The token, registration and revocation endpoints are found under it
+     * unless named below. Trailing slashes are removed, and the issuer of the server's description must equal what remains.
      */
     baseUrl?: string | undefined
     /** The app: a registered id, or the https address of its client metadata document. Not needed to `register()` or `discover()`. */
@@ -165,6 +173,7 @@ export interface OAuthConfig {
     authorizationEndpoint?: string | undefined
     tokenEndpoint?: string | undefined
     registrationEndpoint?: string | undefined
+    revocationEndpoint?: string | undefined
 }
 
 /**
@@ -182,6 +191,7 @@ export function withMetadata<Config extends OAuthConfig>(
     checkGivenUrl(metadata.authorizationEndpoint, 'the authorization endpoint')
     checkGivenUrl(metadata.tokenEndpoint, 'the token endpoint')
     checkGivenUrl(metadata.registrationEndpoint, 'the registration endpoint')
+    checkGivenUrl(metadata.revocationEndpoint, 'the revocation endpoint')
 
     return {
         ...flattened(config),
@@ -190,6 +200,8 @@ export function withMetadata<Config extends OAuthConfig>(
         tokenEndpoint: metadata.tokenEndpoint || config.tokenEndpoint,
         registrationEndpoint:
             metadata.registrationEndpoint || config.registrationEndpoint,
+        revocationEndpoint:
+            metadata.revocationEndpoint || config.revocationEndpoint,
     }
 }
 
@@ -786,8 +798,8 @@ function splitScopes(list: unknown): Scope[] {
 }
 
 /**
- * The sign-in of an app that acts for other people: it builds the authorization request, trades the code for tokens and renews them.
- * It needs no token and no client: pass the access token it returns to `createClient({ token })`. It never follows a redirect, since
+ * The sign-in of an app that acts for other people: it builds the authorization request, trades the code for tokens, renews them and
+ * revokes them. It needs no token and no client: pass the access token it returns to `createClient({ token })`. It never follows a redirect, since
  * a token request carries a secret.
  */
 export class OAuth {
@@ -800,6 +812,7 @@ export class OAuth {
     readonly #authorizationEndpoint: string | undefined
     readonly #tokenEndpoint: string | undefined
     readonly #registrationEndpoint: string | undefined
+    readonly #revocationEndpoint: string | undefined
 
     /**
      * Raises `ConfigurationError` for a base URL or endpoint that is not https (http only for `localhost`, `127.0.0.1` and `[::1]`)
@@ -826,6 +839,7 @@ export class OAuth {
             config.registrationEndpoint,
             'the registration endpoint',
         )
+        checkConfiguredUrl(config.revocationEndpoint, 'the revocation endpoint')
 
         const timeout = config.timeout ?? DEFAULT_TIMEOUT
 
@@ -868,6 +882,7 @@ export class OAuth {
         this.#authorizationEndpoint = config.authorizationEndpoint
         this.#tokenEndpoint = config.tokenEndpoint
         this.#registrationEndpoint = config.registrationEndpoint
+        this.#revocationEndpoint = config.revocationEndpoint
     }
 
     toString(): string {
@@ -908,6 +923,7 @@ export class OAuth {
                 raw.authorization_response_iss_parameter_supported === true,
             clientIdMetadataDocumentSupported:
                 raw.client_id_metadata_document_supported === true,
+            revocationEndpoint: text(raw.revocation_endpoint),
         }
 
         // RFC 8414 section 3.3: the issuer is the address the description was read from, or it describes another server. The
@@ -1140,17 +1156,38 @@ export class OAuth {
         return await this.#token(form, params.refreshToken, signal)
     }
 
+    /**
+     * Ends a token, as an app does when the person signs out. Give it the refresh token: that ends the whole grant, its access tokens
+     * and open streams too. An access token ends alone, and the refresh token keeps working.
+     *
+     * A token that has expired, was already revoked or is not known is no error, so after an error that left no answer it is safe to
+     * call again.
+     */
+    async revoke(token: string, signal?: AbortSignal): Promise<void> {
+        if (typeof token !== 'string' || token === '') {
+            throw invalid('a revoke needs the token')
+        }
+
+        this.#needsClientId('a revoke')
+
+        await this.#send(
+            this.#clientRequest(
+                this.#revocationEndpoint ?? `${this.#baseUrl}/oauth/revoke`,
+                new URLSearchParams({ token }),
+            ),
+            signal,
+            false,
+        )
+    }
+
     #needsClientId(what: string): void {
         if (this.#clientId === '') {
             throw invalid(`${what} needs the clientId of the app`)
         }
     }
 
-    async #token(
-        form: URLSearchParams,
-        previousRefresh: string,
-        signal: AbortSignal | undefined,
-    ): Promise<TokenSet> {
+    /** A form request that proves the client: to the token and to the revocation endpoint. */
+    #clientRequest(endpoint: string, form: URLSearchParams): Request {
         const headers: Record<string, string> = {
             'Content-Type': 'application/x-www-form-urlencoded',
         }
@@ -1169,12 +1206,23 @@ export class OAuth {
             }
         }
 
+        return new Request(endpoint, {
+            method: 'POST',
+            headers,
+            body: form.toString(),
+        })
+    }
+
+    async #token(
+        form: URLSearchParams,
+        previousRefresh: string,
+        signal: AbortSignal | undefined,
+    ): Promise<TokenSet> {
         const answer = (await this.#send(
-            new Request(this.#tokenEndpoint ?? `${this.#baseUrl}/oauth/token`, {
-                method: 'POST',
-                headers,
-                body: form.toString(),
-            }),
+            this.#clientRequest(
+                this.#tokenEndpoint ?? `${this.#baseUrl}/oauth/token`,
+                form,
+            ),
             signal,
         )) as Record<string, unknown>
         const accessToken =
@@ -1217,10 +1265,14 @@ export class OAuth {
         })
     }
 
-    /** Sends the request without a bearer token, follows no redirect, and reads a 2xx as JSON and any other answer as an OAuthError. */
+    /**
+     * Sends the request without a bearer token, follows no redirect, and reads a 2xx as JSON and any other answer as an OAuthError.
+     * Without `readsBody` the status of a 2xx is the whole answer: its body is let go, whatever it is.
+     */
     async #send(
         request: Request,
         caller: AbortSignal | undefined,
+        readsBody = true,
     ): Promise<unknown> {
         // A browser's `fetch` refuses to be called on anything but the global object.
         const base = (this.#fetch ?? globalThis.fetch).bind(globalThis)
@@ -1271,6 +1323,13 @@ export class OAuth {
                 controller.signal,
                 discardBody,
             )
+
+            if (!readsBody && response.ok) {
+                discardBody(response)
+
+                return undefined
+            }
+
             body = await readText(response, controller.signal, caller)
         } catch (cause) {
             if (caller?.aborted) {

@@ -1,6 +1,7 @@
 /* tslint:disable */
 /* eslint-disable */
 export * from './AccountApi';
+export * from './BarsApi';
 export * from './BrokersApi';
 export * from './ConnectionAccountsApi';
 export * from './ConnectionsApi';

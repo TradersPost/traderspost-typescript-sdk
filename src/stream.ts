@@ -1,3 +1,5 @@
+import type { BarSessionChoice } from '../generated/src/models/BarSessionChoice'
+import type { BarTimeframe } from '../generated/src/models/BarTimeframe'
 import type { StreamingSession } from '../generated/src/models/StreamingSession'
 import {
     ApiError,
@@ -7,12 +9,13 @@ import {
 } from './errors'
 import { retryAfterSeconds, BODY_LEFT_OUT, flattened } from './internal'
 import { Queue } from './queue'
-import { decode } from './stream-decode'
+import { decode, decodeAppEvent } from './stream-decode'
 import type {
     ClosedEvent,
     StreamEndpointName,
     StreamEvent,
     SyntheticEvent,
+    Tolerant,
 } from './stream-types'
 
 export * from './stream-types'
@@ -21,7 +24,7 @@ export * from './stream-types'
 
 /**
  * The stream ended with an error and will not reconnect: the access was removed (close 4403), the client broke the protocol (4400), or a
- * newer connection replaced this one (4409, a {@link StreamReplacedError}). An error that stops an endpoint ends the other one too,
+ * newer connection replaced this one (4409, a {@link StreamReplacedError}). An error that stops an endpoint ends the others too,
  * except a `no-scope` of an endpoint that only `subscribe()` asked for while something else is subscribed: the rest goes on.
  */
 export class StreamClosedError extends TradersPostError {
@@ -54,7 +57,7 @@ export class StreamClosedError extends TradersPostError {
 }
 
 /**
- * A newer connection replaced this one (close 4409). It ends the whole stream, both endpoints, unless `reconnectOnReplaced` is set:
+ * A newer connection replaced this one (close 4409). It ends the whole stream, every endpoint, unless `reconnectOnReplaced` is set:
  * two programs that reconnected would replace each other for ever.
  */
 export class StreamReplacedError extends StreamClosedError {
@@ -76,7 +79,7 @@ export class StreamSubscriptionRefusedError extends StreamClosedError {
         /** The `id` of the refused {@link StreamSubscription} (those of `options.subscriptions` are numbered from 1). */
         readonly subscriptionId: number,
         /** The channels that were refused. */
-        readonly channels: StreamChannelName[],
+        readonly channels: Tolerant<StreamChannelName>[],
         /** The `code` of the server's error: `not_found`, `insufficient_scope`, `limit_exceeded`, ... */
         readonly code: string,
     ) {
@@ -224,12 +227,18 @@ async function wsPackage(): Promise<WebSocketConstructor | undefined> {
 
 // ------------------------------------------------------------------------------------------------------------- options
 
-export type StreamChannelName = 'quotes' | 'orders' | 'positions'
+export type StreamChannelName =
+    | 'quotes'
+    | 'bars'
+    | 'orders'
+    | 'positions'
+    | 'signals'
+    | 'trades'
 
-/** What to receive. `quotes` come from the market endpoint, `orders` and `positions` from the trading one; the stream opens what it needs. */
+/** What to receive. `quotes` and `bars` come from the market endpoint, `orders` and `positions` from the trading one, `signals` and `trades` from the events one; the stream opens what it needs. */
 export interface SubscriptionRequest {
     channels: StreamChannelName[]
-    /** The symbols to quote: required for `quotes`, with `sources` too (`AAPL`, `BTC-USD`, `ESZ2026`). */
+    /** The symbols to watch: required for `quotes` and `bars`, with `sources` too (`AAPL`, `BTC-USD`, `ESZ2026`). */
     symbols?: string[] | undefined
     /** `'all'` (the default, accounts added later included) or the accounts: ids, or `{ connectionAccountId, mode }`. */
     accounts?:
@@ -240,7 +249,7 @@ export interface SubscriptionRequest {
           )[]
         | undefined
     /**
-     * Market data sources of TradersPost (`massive`, `traderspost`: the `hello` event lists them) to take `quotes` from, instead of an
+     * Market data sources of TradersPost (`massive`, `traderspost`: the `hello` event lists them) to take `quotes` and `bars` from, instead of an
      * account. Naming only sources leaves `accounts` empty. (A TradersPost Paper account is an account that streams quotes: name it, or
      * `'all'`, to read quotes tagged with its id.)
      */
@@ -251,18 +260,42 @@ export interface SubscriptionRequest {
     events?: string[] | undefined
     /** The most often a quote of one symbol is sent, 0 to 60000. Default: every quote. */
     minIntervalMs?: number | undefined
+    /** How long each bar is: required for `bars`. Subscribe once for each chart. */
+    timeframe?: BarTimeframe | undefined
+    /** The hours the `bars` of a stock cover: `'regular'` (the default) or `'extended'`. Other markets have one session. */
+    session?: BarSessionChoice | undefined
+}
+
+/** App events of your account, from the events endpoint: made by {@link appEvents}. */
+export interface AppEventsSubscriptionRequest {
+    endpoint: 'events'
+    /** Not checked against a list, so a newer channel works by naming it; the server refuses one it does not know. */
+    channels: string[]
+}
+
+/**
+ * Subscribes to the app events of your account (scope `stream:events`): `signals` and `trades`, or the channels you name. Events are
+ * not replayed: read what you need from the REST API after every `stream.connected`, and drop repeats by `eventId`.
+ */
+export function appEvents(
+    channels: string[] = ['signals', 'trades'],
+): AppEventsSubscriptionRequest {
+    return { endpoint: 'events', channels }
 }
 
 export interface StreamOptions {
     /** Subscribed at once, on every connection (resubscribed after each reconnect). Add more with `stream.subscribe()`. */
-    subscriptions?: SubscriptionRequest[] | undefined
+    subscriptions?:
+        | (SubscriptionRequest | AppEventsSubscriptionRequest)[]
+        | undefined
     /** Ends the stream when aborted, like `stream.close()`. */
     signal?: AbortSignal | undefined
     /**
      * The most data events of one endpoint held for a consumer that reads slowly. Default 1000. Quotes are conflated first (an unread quote of a symbol, for the same subscriptions,
-     * is replaced by the newer one, so a slow reader sees the latest value, never a backlog); orders, positions and snapshots are never
+     * is replaced by the newer one, so a slow reader sees the latest value, never a backlog), and so is an unread bar by a newer state of the same bar; orders, positions and snapshots are never
      * replaced. When the bound is reached all the same, the unread data of that endpoint is dropped, a `stream.gap` event tells you
-     * so, and the endpoint reconnects to receive fresh snapshots. Events are never dropped silently.
+     * so, and the endpoint reconnects to receive fresh snapshots (bars have none: read them again with `client.bars`). Events are never dropped silently. App events are never dropped and do not count
+     * towards the bound.
      */
     maxQueue?: number | undefined
     /** Reconnect after close 4409 (a newer connection replaced this one) instead of ending with a {@link StreamReplacedError}. Default false: two clients would take the stream from each other forever. */
@@ -329,6 +362,7 @@ const KNOWN = new Set([
     'unsubscribed',
     'modified',
     'quote',
+    'bar',
     'order',
     'position',
     'snapshot',
@@ -400,7 +434,7 @@ function accountModes(list: unknown): [id: string, mode: string][] {
 function accountKeys(modes: [id: string, mode: string][]): string[] {
     return modes.flatMap(([id, mode]) => [id, `${id} ${mode}`])
 }
-/** The events no later quote is moved ahead of: what came after them must not be read before them. */
+/** The events no later quote or bar is moved ahead of: what came after them must not be read before them. */
 const BOUNDARIES = new Set([
     'hello',
     'subscribed',
@@ -429,9 +463,10 @@ function uncaught(error: unknown): void {
 }
 /** How long a closing socket is given to answer before it is abandoned, or terminated where the transport can. */
 const CLOSE_GRACE = 1_000
-/** The events a slow consumer may lose to a gap (the snapshots of the reconnect restore them). */
+/** The events a slow consumer may lose to a gap (the snapshots of the reconnect restore them). Not `app.event`: nothing would restore one. */
 const DATA = new Set([
     'quote',
+    'bar',
     'order',
     'position',
     'snapshot',
@@ -440,8 +475,18 @@ const DATA = new Set([
 ])
 const CHANNEL_ENDPOINT: Record<StreamChannelName, StreamEndpointName> = {
     quotes: 'market',
+    bars: 'market',
     orders: 'trading',
     positions: 'trading',
+    signals: 'events',
+    trades: 'events',
+}
+/** Why a session has no address for an endpoint. */
+const NO_ENDPOINT: Record<StreamEndpointName, string> = {
+    market: 'The token cannot stream on the market endpoint: it lacks the scope stream:market.',
+    trading:
+        "The session has no trading endpoint, so orders and positions cannot be streamed: the token lacks the scope stream:trading, or none of its accounts carries orders and positions (a TradersPost Paper account carries quotes and bars only; a broker's own paper account streams orders). Poll orders and positions over REST. Quotes need no trading endpoint.",
+    events: 'The session has no events endpoint, so app events cannot be streamed: the token needs the scope stream:events.',
 }
 /** A connection that was ready for this long (from its `hello`) resets the back-off; a shorter one is not a success. */
 const STAYED_UP = 30_000
@@ -584,8 +629,8 @@ function accountsOf(accounts: unknown): unknown {
 }
 
 /**
- * A live stream of quotes (market endpoint) and of orders and positions (trading endpoint): iterate it with `for await`, or listen
- * with `on()` and `start()`. It keeps itself connected: a new session for every connection, `hello`, your subscriptions again, a ping
+ * A live stream of quotes and bars (market endpoint), orders and positions (trading endpoint) and app events (events endpoint): iterate it
+ * with `for await`, or listen with `on()` and `start()`. It keeps itself connected: a new session for every connection, `hello`, your subscriptions again, a ping
  * every 20 seconds, the session renewed before it ends, and exponential back-off with jitter after a drop (see the README).
  * `close()` (or `break` out of the loop, or aborting the `signal`) ends it and releases the sockets and timers.
  */
@@ -713,7 +758,7 @@ export class Stream implements AsyncIterableIterator<StreamEvent> {
     }
 
     /**
-     * The session for an endpoint to connect or renew with. One session carries the tickets of both endpoints, so the second
+     * The session for an endpoint to connect or renew with. One session carries the tickets of every endpoint, so another
      * endpoint asking while the first one's request is running (or within a few seconds of it) shares that request, each endpoint
      * taking it once; otherwise a stream with quotes and orders would open two sessions at every reconnect and every renewal.
      * @internal
@@ -804,35 +849,52 @@ export class Stream implements AsyncIterableIterator<StreamEvent> {
 
     // ------------------------------------------------------------------------------------------------------ subscriptions
 
-    private register(request: SubscriptionRequest): number {
-        const channels = request.channels ?? []
+    private register(
+        request: SubscriptionRequest | AppEventsSubscriptionRequest,
+    ): number {
+        if ('endpoint' in request && request.endpoint === 'events') {
+            return this.registerAppEvents(request.channels)
+        }
+
+        const filtered = request as SubscriptionRequest
+        const channels = filtered.channels ?? []
 
         for (const channel of channels) {
             if (!(channel in CHANNEL_ENDPOINT)) {
                 throw new InvalidArgumentError(
-                    `Unknown channel "${String(channel)}": use quotes, orders or positions.`,
+                    `Unknown channel "${String(channel)}": use quotes, bars, orders, positions, signals or trades (a newer app event channel: appEvents([...])).`,
                 )
             }
         }
 
         if (channels.length === 0) {
             throw new InvalidArgumentError(
-                'A subscription needs at least one channel: quotes, orders or positions.',
+                'A subscription needs at least one channel: quotes, bars, orders, positions, signals or trades.',
             )
         }
 
-        const quotes = channels.filter(channel => channel === 'quotes')
-        const trading = channels.filter(channel => channel !== 'quotes')
+        const of = (endpoint: StreamEndpointName): StreamChannelName[] =>
+            channels.filter(channel => CHANNEL_ENDPOINT[channel] === endpoint)
+        const market = of('market')
+        const trading = of('trading')
+        const events = of('events')
+        const bars = channels.includes('bars')
 
-        const symbols = namesOf(request.symbols, 'symbols')
-        const sources = namesOf(request.sources, 'sources')
-        const assetClasses = namesOf(request.assetClasses, 'assetClasses')
-        const events = namesOf(request.events, 'events')
-        const accounts = accountsOf(request.accounts)
+        const symbols = namesOf(filtered.symbols, 'symbols')
+        const sources = namesOf(filtered.sources, 'sources')
+        const assetClasses = namesOf(filtered.assetClasses, 'assetClasses')
+        const orderEvents = namesOf(filtered.events, 'events')
+        const accounts = accountsOf(filtered.accounts)
 
-        if (quotes.length > 0 && (symbols ?? []).length === 0) {
+        if (market.length > 0 && (symbols ?? []).length === 0) {
             throw new InvalidArgumentError(
-                'A quotes subscription needs symbols.',
+                `A ${market[0]} subscription needs symbols.`,
+            )
+        }
+
+        if (bars && filtered.timeframe === undefined) {
+            throw new InvalidArgumentError(
+                'A bars subscription needs a timeframe.',
             )
         }
 
@@ -844,17 +906,21 @@ export class Stream implements AsyncIterableIterator<StreamEvent> {
             shared.accounts = accounts
         }
 
-        if (quotes.length > 0) {
+        if (market.length > 0) {
             parts.push({
                 local,
                 endpoint: 'market',
                 command: {
-                    channels: quotes,
+                    channels: market,
                     ...(symbols === undefined ? {} : { symbols }),
                     ...(sources === undefined ? {} : { sources }),
-                    ...(request.minIntervalMs === undefined
+                    ...(filtered.minIntervalMs === undefined
                         ? {}
-                        : { min_interval_ms: request.minIntervalMs }),
+                        : { min_interval_ms: filtered.minIntervalMs }),
+                    ...(bars ? { timeframe: filtered.timeframe } : {}),
+                    ...(bars && filtered.session !== undefined
+                        ? { session: filtered.session }
+                        : {}),
                     ...shared,
                 },
             })
@@ -869,13 +935,41 @@ export class Stream implements AsyncIterableIterator<StreamEvent> {
                     ...(assetClasses === undefined
                         ? {}
                         : { asset_classes: assetClasses }),
-                    ...(events === undefined ? {} : { events }),
+                    ...(orderEvents === undefined
+                        ? {}
+                        : { events: orderEvents }),
                     ...shared,
                 },
             })
         }
 
+        // An app event belongs to the TradersPost account: no account, symbol or source narrows it.
+        if (events.length > 0) {
+            parts.push({
+                local,
+                endpoint: 'events',
+                command: { channels: events },
+            })
+        }
+
         this.parts.set(local, parts)
+
+        return local
+    }
+
+    private registerAppEvents(channels: unknown): number {
+        const names = namesOf(channels, 'channels') ?? []
+
+        if (names.length === 0) {
+            throw new InvalidArgumentError(
+                'An app events subscription needs at least one channel.',
+            )
+        }
+
+        const local = ++this.nextLocal
+        this.parts.set(local, [
+            { local, endpoint: 'events', command: { channels: names } },
+        ])
 
         return local
     }
@@ -886,7 +980,9 @@ export class Stream implements AsyncIterableIterator<StreamEvent> {
      *
      * @throws InvalidArgumentError for a subscription that cannot be valid; Error when the stream has ended.
      */
-    subscribe(request: SubscriptionRequest): StreamSubscription {
+    subscribe(
+        request: SubscriptionRequest | AppEventsSubscriptionRequest,
+    ): StreamSubscription {
         if (this.ended || this.closing) {
             throw new Error(
                 'The stream has ended: create a new one with client.stream().',
@@ -1177,12 +1273,21 @@ export class Stream implements AsyncIterableIterator<StreamEvent> {
             return
         }
 
+        // A quote replaces the unread quote of its symbol; a bar only the unread state of the same bar, so none is left out.
         const key =
-            event.type === 'quote'
+            event.type === 'quote' || event.type === 'bar'
                 ? JSON.stringify([
+                      event.type,
                       event.endpoint,
                       event.source?.connectionAccountId ?? event.source?.source,
                       event.data?.symbol,
+                      ...(event.type === 'bar'
+                          ? [
+                                event.data.timeframe,
+                                event.data.session,
+                                event.data.time,
+                            ]
+                          : []),
                       // As the server sent them, which need not be what the type says.
                       Array.isArray(event.subscriptions)
                           ? event.subscriptions.filter(isName).sort()
@@ -1192,7 +1297,7 @@ export class Stream implements AsyncIterableIterator<StreamEvent> {
         const held = key === undefined ? undefined : this.pending.get(key)
 
         if (held !== undefined) {
-            held.event = event // the unread quote of this symbol is replaced by the newer one
+            held.event = event // the unread one is replaced by the newer one
 
             return
         }
@@ -1694,7 +1799,7 @@ class Endpoint {
                     stop.cause === 'no-scope' && this.hub.drop(this.name)
 
                 if (stop.error !== undefined && !alone) {
-                    // Every other error is final for the whole stream: the other endpoint ends now, and the events read before stay for
+                    // Every other error is final for the whole stream: the other endpoints end now, and the events read before stay for
                     // the reader. Before the event, so that a listener of it cannot subscribe to a stream that is ending.
                     this.hub.failed(stop.error)
                     this.hub.halt()
@@ -1883,9 +1988,7 @@ class Endpoint {
 
         if (endpoint === undefined) {
             const error = new StreamClosedError(
-                this.name === 'trading'
-                    ? "The session has no trading endpoint, so orders and positions cannot be streamed: the token lacks the scope stream:trading, or none of its accounts carries orders and positions (a TradersPost Paper account carries quotes only; a broker's own paper account streams orders). Poll orders and positions over REST. Quotes need no trading endpoint."
-                    : 'The token cannot stream on the market endpoint: it lacks the scope stream:market.',
+                NO_ENDPOINT[this.name],
                 this.name,
             )
 
@@ -2189,7 +2292,17 @@ class Endpoint {
                         : undefined
 
                 if (typeof type !== 'string' || !KNOWN.has(type)) {
-                    if (type !== 'pong') {
+                    const appEvent =
+                        typeof type === 'string'
+                            ? decodeAppEvent(
+                                  type,
+                                  raw as Record<string, unknown>,
+                              )
+                            : undefined
+
+                    if (appEvent !== undefined) {
+                        this.hub.emit({ ...appEvent, endpoint: this.name })
+                    } else if (type !== 'pong') {
                         this.hub.emit({
                             type: 'unknown',
                             endpoint: this.name,
