@@ -239,6 +239,47 @@ test('the code challenge is the one of the RFC 7636 example', async () => {
     )
 })
 
+test('a runtime without crypto, such as React Native, is told what is missing and how to add it', async t => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
+    const without = (crypto: unknown) =>
+        Object.defineProperty(globalThis, 'crypto', {
+            configurable: true,
+            value: crypto,
+        })
+    const missing = (part: string) => (error: unknown) => {
+        assert.ok(error instanceof ConfigurationError)
+        assert.match(error.message, new RegExp(`no crypto\\.${part}, `))
+        assert.match(error.message, /expo-crypto.*globalThis\.crypto = /)
+
+        return true
+    }
+
+    t.after(() => Object.defineProperty(globalThis, 'crypto', original))
+
+    let sent = 0
+    const client = createClient({
+        token: 't',
+        fetch: async () => {
+            sent++
+
+            return Response.json({})
+        },
+    })
+    const write = (options = {}) =>
+        client.strategies.enable({ id: 'a' }, options)
+
+    without(undefined)
+    assert.throws(() => newCodeVerifier(), missing('getRandomValues'))
+    await assert.rejects(codeChallenge('v'), missing('subtle'))
+    await assert.rejects(write(), missing('randomUUID'))
+    assert.equal(sent, 0)
+
+    // Some packages add one part only.
+    without({ getRandomValues: () => new Uint8Array(32) })
+    assert.equal(newCodeVerifier().length, 43)
+    await assert.rejects(codeChallenge('v'), missing('subtle'))
+})
+
 test('a code verifier is random and allowed by the standard', () => {
     const first = newCodeVerifier()
 
@@ -253,8 +294,9 @@ test('the default scopes are the ones of the API', () => {
         Object.values(Scope).filter(value => typeof value === 'string'),
         vectors.scopes,
     )
-    assert.equal(vectors.scopes.length, 8)
+    assert.equal(vectors.scopes.length, 9)
     assert.ok(!Scope.defaults().includes('write:trading:live'))
+    assert.ok(!Scope.defaults().includes('read:analytics'))
     assert.ok(!Scope.defaults().includes('stream:events'))
 })
 

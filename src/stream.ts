@@ -9,7 +9,7 @@ import {
 } from './errors'
 import { retryAfterSeconds, BODY_LEFT_OUT, flattened } from './internal'
 import { Queue } from './queue'
-import { decode, decodeAppEvent } from './stream-decode'
+import { decode, decodeAppEvent, decodeUnknown } from './stream-decode'
 import type {
     ClosedEvent,
     StreamEndpointName,
@@ -211,7 +211,8 @@ function isNode(): boolean {
 }
 
 async function wsPackage(): Promise<WebSocketConstructor | undefined> {
-    try {
+    // The React Native build leaves this block out (tsup.react-native.config.mjs): Metro follows the import into `ws`, which needs Node.js.
+    WS_PACKAGE: try {
         const name = 'ws'
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const module: any = await import(name)
@@ -221,8 +222,10 @@ async function wsPackage(): Promise<WebSocketConstructor | undefined> {
             ? (create as WebSocketConstructor)
             : undefined
     } catch {
-        return undefined
+        // It is optional: not installed.
     }
+
+    return undefined
 }
 
 // ------------------------------------------------------------------------------------------------------------- options
@@ -366,8 +369,7 @@ const KNOWN = new Set([
     'order',
     'position',
     'snapshot',
-    'account.status',
-    'source.status',
+    'status',
     'access.changed',
     'reauthorized',
     'goodbye',
@@ -470,8 +472,7 @@ const DATA = new Set([
     'order',
     'position',
     'snapshot',
-    'account.status',
-    'source.status',
+    'status',
 ])
 const CHANNEL_ENDPOINT: Record<StreamChannelName, StreamEndpointName> = {
     quotes: 'market',
@@ -1279,13 +1280,17 @@ export class Stream implements AsyncIterableIterator<StreamEvent> {
                 ? JSON.stringify([
                       event.type,
                       event.endpoint,
-                      event.source?.connectionAccountId ?? event.source?.source,
-                      event.data?.symbol,
+                      event.context?.connectionAccountId ??
+                          event.context?.source,
+                      event.context?.mode,
+                      event.type === 'quote'
+                          ? event.data.quote.symbol
+                          : event.data.bar.symbol,
                       ...(event.type === 'bar'
                           ? [
-                                event.data.timeframe,
-                                event.data.session,
-                                event.data.time,
+                                event.data.bar.timeframe,
+                                event.data.bar.session,
+                                event.data.bar.time,
                             ]
                           : []),
                       // As the server sent them, which need not be what the type says.
@@ -2278,9 +2283,8 @@ class Endpoint {
                     raw = JSON.parse(event.data)
                 } catch {
                     this.hub.emit({
-                        type: 'unknown',
+                        ...decodeUnknown(event.data),
                         endpoint: this.name,
-                        raw: event.data,
                     })
 
                     return
@@ -2304,12 +2308,8 @@ class Endpoint {
                         this.hub.emit({ ...appEvent, endpoint: this.name })
                     } else if (type !== 'pong') {
                         this.hub.emit({
-                            type: 'unknown',
+                            ...decodeUnknown(raw),
                             endpoint: this.name,
-                            ...(typeof type === 'string'
-                                ? { messageType: type }
-                                : {}),
-                            raw,
                         })
                     }
 
@@ -2320,10 +2320,8 @@ class Endpoint {
 
                 if (message === undefined) {
                     this.hub.emit({
-                        type: 'unknown',
+                        ...decodeUnknown(raw),
                         endpoint: this.name,
-                        messageType: type,
-                        raw,
                     })
 
                     return
@@ -2391,7 +2389,8 @@ class Endpoint {
                         }
                     }
                 } else if (message.type === 'access.changed') {
-                    this.accessChanged(message['added'], message['removed'])
+                    const { added, removed } = message.data.access
+                    this.accessChanged(added, removed)
                 } else if (
                     message.type === 'error' &&
                     this.overtaken(message)

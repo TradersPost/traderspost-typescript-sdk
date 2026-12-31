@@ -1,6 +1,6 @@
 // The built package, imported by its name the way a consumer does: as ESM, as CommonJS, and the types it ships.
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
@@ -85,16 +85,27 @@ test('the package ships its types for both module systems', () => {
     }
 })
 
+test('the React Native build imports nothing, so not ws, which Metro cannot bundle, and has the names of the others', () => {
+    const build = name =>
+        readFileSync(new URL(`../dist/${name}`, import.meta.url), 'utf8')
+    const imports = /\b(?:import|require)\(/
+
+    // The other build looks for ws, so the pattern finds what it is for.
+    assert.match(build('index.js'), imports)
+    assert.doesNotMatch(build('index.react-native.js'), imports)
+    assert.deepEqual(
+        Object.keys(require('../dist/index.react-native.js')).sort(),
+        Object.keys(require('@traderspost/sdk')).sort(),
+    )
+})
+
 test('the shipped types resolve for an ESM and a CommonJS consumer under node16 resolution', () => {
     // One program for both: the extension of each file says how it resolves, and the package's declarations are read once.
     const result = spawnSync(
         process.execPath,
         [
             fileURLToPath(
-                new URL(
-                    '../node_modules/typescript/bin/tsc',
-                    import.meta.url,
-                ),
+                new URL('../node_modules/typescript/bin/tsc', import.meta.url),
             ),
             '--noEmit',
             '--strict',
@@ -119,8 +130,7 @@ test('the shipped types resolve for an ESM and a CommonJS consumer under node16 
     assert.equal(result.status, 0, result.stdout + result.stderr)
 })
 
-test('the README shows the examples it names as they are, which CI compiles', async () => {
-    const { readFileSync } = await import('node:fs')
+test('the README shows the examples it names as they are, which CI compiles', () => {
     const readme = readFileSync(
         new URL('../README.md', import.meta.url),
         'utf8',

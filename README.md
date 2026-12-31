@@ -8,7 +8,7 @@ read and change your account, strategies, subscriptions, orders and positions fr
 | Package | `@traderspost/sdk` (npm) |
 | Requires | Node.js 20 or newer, or any runtime with `fetch` |
 | API | `https://api.traderspost.io`, version 1 (`/v1`) |
-| Status | **Preview.** Version 0.6.0 is published to npm. |
+| Status | **Preview.** Version 0.7.0 is published to npm. |
 
 ## Install
 
@@ -44,6 +44,29 @@ The same warning about a blocked `prepare` script can appear; the package is bui
 
 The package is ESM and CommonJS, with types for both (`import { createClient } from '@traderspost/sdk'` or
 `const { createClient } = require('@traderspost/sdk')`).
+
+### React Native
+
+The package works with React Native 0.88 or newer (Expo SDK 58 or newer), and needs no Metro configuration. Streams use the phone's
+own WebSocket, so `ws` is not needed. Without Expo, `gatewayUrl` also needs a complete `URL`, such as that of `react-native-url-polyfill`.
+
+React Native has no `crypto`, which the SDK needs for the `Idempotency-Key` of a write and for the OAuth sign-in. Add it with
+`expo-crypto` (`npx expo install expo-crypto`), in a file of its own that your app imports before anything else:
+
+```js
+// crypto.js, with `import './crypto'` as the first line of the app's entry file
+import * as ExpoCrypto from 'expo-crypto'
+
+if (globalThis.crypto?.subtle === undefined) {
+    globalThis.crypto = {
+        getRandomValues: ExpoCrypto.getRandomValues,
+        randomUUID: ExpoCrypto.randomUUID,
+        subtle: { digest: ExpoCrypto.digest },
+    }
+}
+```
+
+Without it, a call that needs a missing part throws a `ConfigurationError` that names it, and nothing is sent.
 
 ## Authentication
 
@@ -275,7 +298,7 @@ main().catch(error => {
 
 ## The client
 
-`createClient()` is the entry point. It has one property per group of the API (`account`, `brokers`, `connectionAccounts`, `connections`, `options`, `orders`, `positions`, `quotes`, `signals`, `strategies`, `streaming`, `subscriptions`, `tickers` and `trades`) with one method per operation, named for what it does: the name the `tp` command line gives the operation.
+`createClient()` is the entry point. It has one property per group of the API (`account`, `brokers`, `connectionAccounts`, `connections`, `market`, `options`, `orders`, `positions`, `quotes`, `signals`, `stocks`, `strategies`, `streaming`, `subscriptions`, `tickers` and `trades`) with one method per operation, named for what it does: the name the `tp` command line gives the operation.
 
 The client is a `TradersPostClient`, an interface of plain objects: one `readonly` object for each group (`client.orders` is an `OrdersResource`), and `client.stream()` for the live streams. A method takes **one request object** with the path parameters, the filters and the `body`, and answers a promise of a typed model.
 
@@ -618,6 +641,16 @@ connects each socket with its ticket, subscribes, and opens only the sockets you
 orders and positions the trading endpoint, app events the events endpoint. A plan allows a few connections for each endpoint (the `limits` of the session say how many), and
 a newer connection beyond that closes the oldest with `4409`.
 
+### Events
+
+Whatever the server tells you about something is an **event**, and every event has the same fields: `type`, `ts`, `subscriptions` (which of
+yours it is for), `context` (whose it is: a connection account, a market data `source` or your TradersPost `account_id`), `channel`, `event`
+(what happened), `occurred_at` (when, as its source says) and `data`. A field that does not apply is null. `data` holds named objects:
+an order event has `order` and `fill`, a position event `position`, and so on.
+
+The server may add new types of event, new values and new fields at any time. The SDK hands you an event of a type it does not know with all of
+these fields readable, and never fails on a value or a field it does not know: ignore what you have no use for.
+
 `client.stream()` is an async iterator of typed events, and it keeps itself connected for hours. It opens the sockets your subscriptions need, each with its own loop.
 
 ```ts
@@ -645,9 +678,9 @@ async function main(): Promise<void> {
             switch (event.type) {
                 case 'quote':
                     console.log(
-                        event.data.symbol,
-                        event.data.bid,
-                        event.data.ask,
+                        event.data.quote.symbol,
+                        event.data.quote.bid,
+                        event.data.quote.ask,
                     ) // decimals are strings
                     break
                 case 'stream.reconnecting':
@@ -677,7 +710,7 @@ main().catch(error => {
 [`examples/stream-quotes.ts`](examples/stream-quotes.ts) streams quotes, and [`examples/stream-orders.ts`](examples/stream-orders.ts) streams orders and positions; CI compiles both.
 
 **Which WebSocket.** On Node.js the stream uses the optional package `ws` when it is installed (`npm install ws`), and sends the ticket
-as an `Authorization` header. Otherwise it uses the global `WebSocket` (Node.js 22+, Bun, Deno, browsers) and sends the ticket as the
+as an `Authorization` header. Otherwise it uses the global `WebSocket` (Node.js 22+, Bun, Deno, browsers, React Native) and sends the ticket as the
 subprotocol `ticket.<ticket>`; you can also pass any other implementation as `webSocket`. Node.js 20 has no global one: without `ws`,
 `start()` and the loop fail with a `StreamUnavailableError` that says to install it. Install `ws` on Node.js: the global `WebSocket`
 hides the handshake's status and headers, so with it every refused handshake looks like a failed connection. The stream then retries
@@ -688,12 +721,18 @@ global one. With `ws` a refusal with 4xx ends the stream and `Retry-After` is ho
 `'trading'` or `'events'`). Messages are named and typed like the REST answers: camelCase (`connectionAccountId`, `brokerSlug`, `asOf`; the wire's
 underscores, documented on the
 [Stream messages](https://docs.traderspost.io/docs/developer-resources/public-api-reference/streaming) page, are converted), times are `Date`,
-decimals are strings, and the `order` of an `order` message (the wire's `data`, with the `event` that happened and the `fill`) and the `quote` of a quote message are the same `Order` and `Quote` that
-`client.orders.get()` and `client.quotes.get()` return. The `position` of a `position` message is a `PositionChange` (`symbol`, `assetClass`, `side`, `quantity`, `closed`, `averageEntryPrice`, null when the broker does not say), not a full `Position`; the items of a `positions` snapshot are full `Position`s. An order's `status` is `OrderStatus` (constants such as
+decimals are strings, and `data` holds what the event is about by name. The `data.order` of an `order` message (beside `data.fill`, null when nothing filled) and the `data.quote` of a `quote` message are the same `Order` and `Quote` that
+`client.orders.get()` and `client.quotes.get()` return. The `data.position` of a `position` message is a `PositionChange` (`symbol`, `assetClass`, `side`, `quantity`, `closed`, `averageEntryPrice`, null when the broker does not say), not a full `Position`; a `snapshot` has full `Order`s in `data.orders` or full `Position`s in `data.positions`, by its `channel`. An order's `status` is `OrderStatus` (constants such as
 `OrderStatus.Filled`, and a type that is the known values or any other string), so a status a broker adds later is kept as it is.
-`quote`, `bar`, `order`, `position`, `snapshot`, `account.status`, `source.status`, `access.changed`, `subscribed`, `error`, `goodbye` and `app.event` are
+`quote`, `bar`, `order`, `position`, `snapshot`, `status`, `access.changed`, `subscribed`, `error`, `goodbye` and `app.event` are
 typed; an enum the API grows keeps its unknown values. A message of a type this version does not know, or a frame that is not JSON,
-is an `unknown` event with the `raw` value: it never ends the stream. The `state` of `account.status` and `source.status` is `'connecting'`, `'open'`, `'reconnecting'` or `'closed'`, and any other string a later gateway adds. The stream adds its own events, named `stream.*` (below).
+is an `unknown` event: it never ends the stream. It has the server's `type` in `messageType`, the members every event has (null when it has none that can be read; `data` as it came) and the `raw` value.
+A `status` says in `data.status` how the upstream of its `channel` stands: the `state` is `'connecting'`, `'open'`, `'reconnecting'` or `'closed'`, and any other string a later gateway adds; `reason` is null while it is `'open'` and when none is known. The stream adds its own events, named `stream.*` (below).
+
+**What every event has.** `ts`, `subscriptions`, `context`, `channel`, `event`, `occurredAt` and `data`. `context` (a `StreamContext`) says whose it is: a connection account (`connectionAccountId`, `mode`, `brokerSlug`, `platformBrokerSlug`), a
+market data source (`source`) or your TradersPost account (`accountId`); only the members of that one are set. `channel` is the channel the message
+came on, and `occurredAt` is when the source says it happened; `event` and `occurredAt` are null when the source does not say. An `access.changed` (the accounts
+you may stream, in `data.access`) is about the whole connection: its `subscriptions` are empty and its `context` is null.
 
 **Callbacks instead of a loop.** `stream.on('quote', event => ...)` (or `'*'`) and `await stream.start()`, which resolves when the stream
 ends and rejects with the error that ended it.
@@ -722,8 +761,7 @@ A subscription is an object in `subscriptions`: `{ channels: ['quotes'], symbols
 
 The events endpoint tells you what happens on your account: `signals` as they are received and `trades` as they are done.
 Name the `analytics` channel to hear when your saved Analytics results change. The token needs `stream:events`, which is not among the scopes an OAuth sign-in asks for by default: ask for it. An event names what happened (`type`,
-`event`) and carries the ids to read it with in `data`. New kinds of event and new `event` values are added over time, so pass through or
-ignore what you do not know.
+`event`), and `data` carries the ids to read it with, under the event's `type` (`data.trade`).
 
 There is no `seq`, snapshot or replay. An event that happens while you are not connected is not sent later: after every connect and
 reconnect, read what you need from the REST API. Now and then an event arrives twice: drop a repeat by its `event_id`.
@@ -742,10 +780,16 @@ carries orders and positions) is never retried: the stream ends at once, without
 trading endpoint. A token with only `stream:trading` and no account that streams orders or positions has no session at all: the API
 answers `422` `no_streamable_accounts`.
 
+### Accounts whose broker streams no quotes
+
+An account whose broker streams no quotes (Tradovate, for example) has the channels `quotes` and `bars` too. They carry TradersPost's own
+market data, tagged with the account's id, and the `source` inside each quote is `traderspost`. There are no bars of futures
+yet. Read the history of its bars from the market data source `traderspost`, not from the account.
+
 ### Live bars
 
 A chart needs the bars there are and the ones that come. Read the first with a `list` of the bars resource, stream the second, and take both
-from the same account or source: the bars of two sources differ.
+from the same account or source: the bars of two sources differ. An account whose broker streams no quotes is the exception above.
 
 ```ts
 const chart = new Map<number, Bar>()
@@ -762,12 +806,12 @@ for await (const event of stream) {
         const history = await client.bars.list({ id: accountId, ...series })
         history.data.forEach(bar => chart.set(bar.time.getTime(), bar))
     } else if (event.type === 'bar') {
-        chart.set(event.data.time.getTime(), event.data) // forming, then `closed: true`
+        chart.set(event.data.bar.time.getTime(), event.data.bar) // forming, then `closed: true`
     }
 }
 ```
 
-`event.data` is a `StreamBar`: the `Bar` of `client.bars.list()` with `symbol`, `timeframe`, `session` and `closed`.
+`event.data.bar` is a `StreamBar`: the `Bar` of `client.bars.list()` with `symbol`, `timeframe`, `session` and `closed`.
 
 - Each message carries the whole bar. Replace the one you hold with the same `time`. `closed` is false while the bar is forming.
 - A closed bar can be sent again when the broker corrects it, and a bar of a quiet minute can arrive closed after the next one began. So
@@ -775,8 +819,8 @@ for await (const event of stream) {
 - `volume` is null where the source counts none (forex), and can be while a bar is forming.
 - To leave no hole, subscribe first and hold what arrives, then read the history, then merge by `time` and let the live bar win. Do the same
   after a reconnect, from your last closed bar: missed bars are not sent again.
-- The connection to the broker or the feed can drop while yours stays up. Then no reconnect tells you: an `account.status` (or
-  `source.status`) for the channel `bars` says `reconnecting`, and later `open`. Read the history again when it is `open` again.
+- The connection to the broker or the feed can drop while yours stays up. Then no reconnect tells you: a `status`
+  event for the channel `bars` says `reconnecting`, and later `open`. Read the history again when it is `open` again.
 
 ```ts
 // A Paper-only token: a market-only session whose accounts list the Paper account (quotes and bars only).
@@ -786,8 +830,8 @@ const stream = client.stream({
 
 for await (const event of stream) {
     if (event.type === 'quote') {
-        // event.source.connectionAccountId is the Paper account's id.
-        console.log(event.source.connectionAccountId, event.data.symbol, event.data.last)
+        // event.context.connectionAccountId is the Paper account's id.
+        console.log(event.context.connectionAccountId, event.data.quote.symbol, event.data.quote.last)
     }
 }
 ```
@@ -884,8 +928,10 @@ is safe. The SDK never writes a ticket or a token to an error message, a message
 
 `appEvents()` subscribes to `signals` and `trades` on the `events` endpoint; name the channels to choose, newer ones included
 (`appEvents(['trades'])`). The token needs `stream:events` (`Scope.StreamEvents`), which `Scope.defaults()` leaves out. Every event
-has the `type` `'app.event'`; `messageType` is the server's own `type` (`signal`, `trade`, ...), and the names in `data` are camelCase.
-Missed events are not replayed, so read from REST after connecting, and drop repeats by `eventId`.
+has the `type` `'app.event'`; `messageType` is the server's own `type` (`signal`, `trade`, `analytics`, ...), and `data` holds the object
+under that name (`data.signal`, `data.trade`, `data.analytics`, or that of a newer type), with camelCase names.
+Missed events are not replayed, so read from REST after connecting, and drop repeats by `eventId`. A `status` event with a
+`context.accountId` says whether events are being received: while its `data.status.state` is not `open`, you miss them.
 
 ```ts
 import { appEvents, createClient } from '@traderspost/sdk'
@@ -913,7 +959,11 @@ async function main(): Promise<void> {
                 if (!seen.has(event.eventId)) {
                     // An event can arrive twice.
                     seen.add(event.eventId)
-                    console.log(event.messageType, event.event, event.data)
+                    console.log(
+                        event.messageType,
+                        event.event,
+                        event.data.trade ?? event.data.signal,
+                    )
                 }
                 break
         }

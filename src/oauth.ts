@@ -8,6 +8,7 @@ import {
     bounded,
     flattened,
     discardBody,
+    webCrypto,
 } from './internal'
 import { DEFAULT_BASE_URL, DEFAULT_TIMEOUT, inBrowser } from './client'
 import {
@@ -23,6 +24,7 @@ import { VERSION } from './version'
 export const SCOPES = [
     'read:account',
     'read:trading',
+    'read:analytics',
     'write:config',
     'write:trading:paper',
     'write:trading:live',
@@ -45,6 +47,8 @@ export const DEFAULT_AUTHORIZATION_URL =
 export const Scope = {
     ReadAccount: 'read:account',
     ReadTrading: 'read:trading',
+    /** The results of the Analytics page. Not a default: a server without it refuses the whole sign-in. */
+    ReadAnalytics: 'read:analytics',
     WriteConfig: 'write:config',
     WriteTradingPaper: 'write:trading:paper',
     WriteTradingLive: 'write:trading:live',
@@ -52,11 +56,13 @@ export const Scope = {
     StreamTrading: 'stream:trading',
     /** App events (signals, trades). Not a default: a server without it refuses the whole sign-in. */
     StreamEvents: 'stream:events',
-    /** Everything except trading with real money and app events, which an app asks for on purpose (`Scope.WriteTradingLive`, `Scope.StreamEvents`). */
+    /** Everything except trading with real money, trading analytics and app events, which an app asks for on purpose (`Scope.WriteTradingLive`, `Scope.ReadAnalytics`, `Scope.StreamEvents`). */
     defaults: (): Scope[] =>
         SCOPES.filter(
             scope =>
-                scope !== 'write:trading:live' && scope !== 'stream:events',
+                scope !== 'write:trading:live' &&
+                scope !== 'read:analytics' &&
+                scope !== 'stream:events',
         ),
 } as const
 
@@ -284,7 +290,9 @@ function base64Url(bytes: Uint8Array): string {
 }
 
 function randomToken(bytes: number): string {
-    return base64Url(globalThis.crypto.getRandomValues(new Uint8Array(bytes)))
+    return base64Url(
+        webCrypto('getRandomValues').getRandomValues(new Uint8Array(bytes)),
+    )
 }
 
 /** A random PKCE code verifier (RFC 7636): 43 characters of the unreserved set, from 32 random bytes. */
@@ -296,7 +304,7 @@ export function newCodeVerifier(): string {
 export async function codeChallenge(verifier: string): Promise<string> {
     return base64Url(
         new Uint8Array(
-            await globalThis.crypto.subtle.digest(
+            await webCrypto('subtle').subtle.digest(
                 'SHA-256',
                 new TextEncoder().encode(verifier),
             ),
@@ -576,7 +584,7 @@ export class ClientMetadataDocument {
 export interface AuthorizationParams {
     /** Where the person comes back to: one the app registered, exactly. */
     redirectUri: string
-    /** The permissions to ask for. Empty or omitted asks for the read scopes only (`read:account`, `read:trading`). */
+    /** The permissions to ask for. Empty or omitted asks for the read scopes only (`read:account`, `read:trading`, `read:analytics`). */
     scopes?: Scope[] | undefined
     /** Ties the answer to this request. Omitted makes a random one (the better choice). */
     state?: string | undefined

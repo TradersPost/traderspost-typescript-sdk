@@ -1,6 +1,7 @@
 import { RequiredError, type ApiResponse } from '../generated/src/runtime'
 import {
     ApiError,
+    ConfigurationError,
     InvalidArgumentError,
     TradersPostError,
     type ApiErrorOptions,
@@ -43,6 +44,19 @@ export function csv(request: object): any {
     }
 
     return joined
+}
+
+/** WebCrypto, or an error that says how to add the part of it that is missing: React Native has no global `crypto`. @internal */
+export function webCrypto(
+    part: 'getRandomValues' | 'randomUUID' | 'subtle',
+): Crypto {
+    if (globalThis.crypto?.[part] === undefined) {
+        throw new ConfigurationError(
+            `This runtime has no crypto.${part}, which this call needs, so nothing was sent. On React Native, add it with the package expo-crypto, in a file the app imports first: import * as ExpoCrypto from 'expo-crypto'; globalThis.crypto = { getRandomValues: ExpoCrypto.getRandomValues, randomUUID: ExpoCrypto.randomUUID, subtle: { digest: ExpoCrypto.digest } }`,
+        )
+    }
+
+    return globalThis.crypto
 }
 
 /**

@@ -61,7 +61,8 @@ jobs:
         run: |
           test -n "$CONTRACT_BASE_URL"
           npm run test:unit
-      # Independent of the Node version: the tarball holds what it should and installs and imports into an empty project, so once.
+      # Independent of the Node version: the tarball holds what it should and installs and imports into an empty
+      # project, and a React Native app bundles it, so once.
       - name: The package contains what it should, and the packed package installs and imports by its package name only
         if: matrix.node == '22'
         timeout-minutes: 5

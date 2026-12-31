@@ -161,6 +161,7 @@ const OAUTH_RESOURCE = 'https://api.traderspost.io'
 const OAUTH_SCOPES = [
     'read:account',
     'read:trading',
+    'read:analytics',
     'write:config',
     'write:trading:paper',
     'write:trading:live',

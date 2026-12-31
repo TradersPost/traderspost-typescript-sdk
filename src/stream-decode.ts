@@ -4,8 +4,9 @@ import { PositionFromJSON } from '../generated/src/models/Position'
 import { QuoteFromJSON } from '../generated/src/models/Quote'
 import type {
     AppEventMessage,
-    PositionChange,
     ServerMessage,
+    StreamContext,
+    UnknownMessage,
 } from './stream-types'
 
 /** The members of a message that are times; the wire sends them as ISO 8601 text, the SDK hands them over as `Date`, as REST does. */
@@ -63,8 +64,23 @@ export function camelize(value: unknown): unknown {
     return out
 }
 
+/** A time of the wire, or null when there is none that can be read. */
+function timeOf(value: unknown): Date | null {
+    const time = typeof value === 'string' ? new Date(value) : undefined
+
+    return time === undefined || Number.isNaN(time.getTime()) ? null : time
+}
+
+/** The members of an event, with `occurredAt` a `Date`, or null when the source gave no time that can be read. */
+function envelope(raw: Record<string, unknown>): object {
+    return {
+        ...(camelize(raw) as object),
+        occurredAt: timeOf(raw['occurred_at']),
+    }
+}
+
 /**
- * A message of the wire as the SDK shows it: camelCase, with `Date` times, and the `order` (the wire's `data`), `position` (its `data`) and `quote` it carries read by
+ * A message of the wire as the SDK shows it: camelCase, with `Date` times, and the orders, the quote, the bar and the positions of a snapshot in its `data` read by
  * the same converters as the REST answers. Returns `undefined` for a message whose payload is not what its type says, which the stream
  * hands on as an `unknown` event with the raw JSON instead of throwing.
  */
@@ -87,37 +103,50 @@ export function decodeAppEvent(
     type: string,
     raw: Record<string, unknown>,
 ): AppEventMessage | undefined {
-    const {
-        event_id: eventId,
-        stream,
-        event,
-        account_id: accountId,
-        occurred_at: occurred,
-        data,
-    } = raw
+    const { event_id: eventId, channel, event, context, data } = raw
 
     if (
         typeof eventId !== 'string' ||
-        typeof stream !== 'string' ||
+        typeof channel !== 'string' ||
         typeof event !== 'string' ||
-        typeof accountId !== 'string' ||
-        typeof occurred !== 'string' ||
+        !isObject(context) ||
+        typeof context['account_id'] !== 'string' ||
         !isObject(data)
     ) {
         return undefined
     }
 
-    const occurredAt = new Date(occurred)
-
-    if (Number.isNaN(occurredAt.getTime())) {
-        return undefined
-    }
-
     return {
-        ...(camelize(raw) as AppEventMessage),
+        ...(envelope(raw) as AppEventMessage),
         type: 'app.event',
         messageType: type,
-        occurredAt,
+    }
+}
+
+/** What can be read of a frame that is no message this version knows: the members of an event, null where it has none. */
+export function decodeUnknown(raw: unknown): UnknownMessage {
+    const frame = isObject(raw) ? raw : {}
+    const text = (value: unknown): string | null =>
+        typeof value === 'string' ? value : null
+    const { subscriptions, context, data } = frame
+
+    return {
+        type: 'unknown',
+        messageType: text(frame['type']),
+        ts: timeOf(frame['ts']),
+        subscriptions:
+            Array.isArray(subscriptions) &&
+            subscriptions.every(id => typeof id === 'string')
+                ? subscriptions
+                : null,
+        context: isObject(context)
+            ? (camelize(context) as StreamContext)
+            : null,
+        channel: text(frame['channel']),
+        event: text(frame['event']),
+        occurredAt: timeOf(frame['occurred_at']),
+        data: isObject(data) ? data : null,
+        raw,
     }
 }
 
@@ -132,63 +161,89 @@ function convert(
     type: string,
     raw: Record<string, unknown>,
 ): ServerMessage | undefined {
-    const { data, fill, ...rest } = raw
+    const { data, ...rest } = raw
 
     switch (type) {
         case 'quote':
-            return isObject(data)
-                ? ({
-                      ...(camelize(rest) as object),
-                      data: QuoteFromJSON(data),
-                  } as ServerMessage)
-                : undefined
         case 'bar':
-            // The REST bar, and beside it what names the series (`symbol`, `timeframe`, `session`) and `closed`.
-            return isObject(data) &&
-                typeof data['symbol'] === 'string' &&
-                typeof data['closed'] === 'boolean'
-                ? ({
-                      ...(camelize(rest) as object),
+        case 'order':
+        case 'position':
+        case 'snapshot':
+        case 'status':
+        case 'access.changed': {
+            const read = isObject(data) ? DATA_OF[type](data) : undefined
+
+            // The members of `data` this version does not know stay beside the ones it does.
+            return read === undefined
+                ? undefined
+                : ({
+                      ...envelope(rest),
                       data: {
-                          ...(camelize(data) as object),
-                          ...BarFromJSON(data),
+                          ...(camelize(unread(data, read)) as object),
+                          ...read,
                       },
                   } as ServerMessage)
-                : undefined
-        case 'order':
-            // The order is the `data` of the wire message, the same shape as a REST order (with `legs` empty when the broker has none).
-            return isObject(data)
-                ? ({
-                      ...(camelize(rest) as object),
-                      order: orderOf(data),
-                      ...(fill === undefined || fill === null
-                          ? {}
-                          : { fill: camelize(fill) }),
-                  } as ServerMessage)
-                : undefined
-        case 'position':
-            return isObject(data) && typeof data['symbol'] === 'string'
-                ? ({
-                      ...(camelize(rest) as object),
-                      position: camelize(data) as PositionChange,
-                  } as ServerMessage)
-                : undefined
-        case 'snapshot': {
-            const item =
-                rest['stream'] === 'orders'
-                    ? orderOf
-                    : rest['stream'] === 'positions'
-                      ? PositionFromJSON
-                      : undefined
-
-            return item !== undefined && Array.isArray(data)
-                ? ({
-                      ...(camelize(rest) as object),
-                      data: data.map(entry => item(entry)),
-                  } as ServerMessage)
-                : undefined
         }
         default:
             return camelize(raw) as ServerMessage
     }
+}
+
+/** The members of `data` that `read` does not have. */
+function unread(data: unknown, read: object): object {
+    return Object.fromEntries(
+        Object.entries(data as object).filter(([name]) => !(name in read)),
+    )
+}
+
+/** What this version reads of the `data` of each event; undefined when it lacks what its type says. */
+const DATA_OF: Record<
+    | 'quote'
+    | 'bar'
+    | 'order'
+    | 'position'
+    | 'snapshot'
+    | 'status'
+    | 'access.changed',
+    (data: Record<string, unknown>) => object | undefined
+> = {
+    'quote': ({ quote }) =>
+        isObject(quote) ? { quote: QuoteFromJSON(quote) } : undefined,
+    // The REST bar, and beside it what names the series (`symbol`, `timeframe`, `session`) and `closed`.
+    'bar': ({ bar }) =>
+        isObject(bar) &&
+        typeof bar['symbol'] === 'string' &&
+        typeof bar['closed'] === 'boolean'
+            ? { bar: { ...(camelize(bar) as object), ...BarFromJSON(bar) } }
+            : undefined,
+    'order': ({ order, fill }) =>
+        isObject(order)
+            ? {
+                  order: orderOf(order),
+                  fill: isObject(fill) ? camelize(fill) : null,
+              }
+            : undefined,
+    'position': ({ position }) =>
+        isObject(position) && typeof position['symbol'] === 'string'
+            ? { position: camelize(position) }
+            : undefined,
+    // A list that is not one throws, which makes the message an unknown one.
+    'snapshot': ({ orders, positions }) => ({
+        ...(orders === undefined
+            ? {}
+            : { orders: (orders as Record<string, unknown>[]).map(orderOf) }),
+        ...(positions === undefined
+            ? {}
+            : {
+                  positions: (positions as unknown[]).map(item =>
+                      PositionFromJSON(item),
+                  ),
+              }),
+    }),
+    'status': ({ status }) =>
+        isObject(status) && typeof status['state'] === 'string'
+            ? { status: camelize(status) }
+            : undefined,
+    'access.changed': ({ access }) =>
+        isObject(access) ? { access: camelize(access) } : undefined,
 }

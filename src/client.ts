@@ -30,6 +30,7 @@ import {
     keepBody,
     keepNoBody,
     unexpectedAnswer,
+    webCrypto,
 } from './internal'
 import { VERSION } from './version'
 import operations, {
@@ -344,7 +345,10 @@ async function once(
             )
         }
 
-        return new Response(body.byteLength === 0 ? null : body, {
+        // As text, which every answer of the API is: the Response of React Native reads bytes as Latin-1, not as UTF-8.
+        const text = new TextDecoder().decode(body)
+
+        return new Response(text === '' ? null : text, {
             status: response.status,
             statusText: response.statusText,
             headers: response.headers,
@@ -859,7 +863,7 @@ const idempotency: Middleware = {
         if (key !== undefined && key !== '') {
             headers.set('Idempotency-Key', key)
         } else if (!headers.get('Idempotency-Key')) {
-            headers.set('Idempotency-Key', crypto.randomUUID())
+            headers.set('Idempotency-Key', webCrypto('randomUUID').randomUUID())
         }
 
         return { url, init: { ...init, body, headers } }

@@ -7,6 +7,7 @@
     "scopes": [
         "read:account",
         "read:trading",
+        "read:analytics",
         "write:config",
         "write:trading:paper",
         "write:trading:live",
@@ -1429,6 +1430,17 @@
                 "csharp": "ReadTrading",
                 "rust": "ReadTrading",
                 "swift": "readTrading"
+            },
+            "read:analytics": {
+                "go": "ScopeReadAnalytics",
+                "typescript": "ReadAnalytics",
+                "python": "READ_ANALYTICS",
+                "ruby": "READ_ANALYTICS",
+                "php": "READ_ANALYTICS",
+                "java": "READ_ANALYTICS",
+                "csharp": "ReadAnalytics",
+                "rust": "ReadAnalytics",
+                "swift": "readAnalytics"
             },
             "write:config": {
                 "go": "ScopeWriteConfig",

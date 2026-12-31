@@ -79,6 +79,10 @@ export interface ConnectionAccount {
      * The slug of the platform that powers the broker, such as projectx for the prop firm topstep. The same as `broker_slug` when no platform powers it.
      */
     platformBrokerSlug: string;
+    /**
+     * The address of the broker's logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant.
+     */
+    logoUrl: string | null;
 }
 
 
@@ -100,6 +104,7 @@ export function instanceOfConnectionAccount(value: object): value is ConnectionA
     if (!('broker' in value) || value['broker'] === undefined) return false;
     if ((!('brokerSlug' in (value as Record<string, any>)) && !('broker_slug' in (value as Record<string, any>))) || ((value as Record<string, any>)['brokerSlug'] === undefined && (value as Record<string, any>)['broker_slug'] === undefined)) return false;
     if ((!('platformBrokerSlug' in (value as Record<string, any>)) && !('platform_broker_slug' in (value as Record<string, any>))) || ((value as Record<string, any>)['platformBrokerSlug'] === undefined && (value as Record<string, any>)['platform_broker_slug'] === undefined)) return false;
+    if ((!('logoUrl' in (value as Record<string, any>)) && !('logo_url' in (value as Record<string, any>))) || ((value as Record<string, any>)['logoUrl'] === undefined && (value as Record<string, any>)['logo_url'] === undefined)) return false;
     return true;
 }
 
@@ -126,6 +131,7 @@ export function ConnectionAccountFromJSONTyped(json: any, ignoreDiscriminator: b
         'broker': json['broker'],
         'brokerSlug': json['broker_slug'],
         'platformBrokerSlug': json['platform_broker_slug'],
+        'logoUrl': json['logo_url'],
     };
 }
 
@@ -153,6 +159,7 @@ export function ConnectionAccountToJSONTyped(value?: ConnectionAccount | null, i
         'broker': value['broker'],
         'broker_slug': value['brokerSlug'],
         'platform_broker_slug': value['platformBrokerSlug'],
+        'logo_url': value['logoUrl'],
     };
 }
 

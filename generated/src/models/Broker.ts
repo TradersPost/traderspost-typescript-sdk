@@ -66,6 +66,10 @@ export interface Broker {
      * The asset classes the broker can trade.
      */
     assetClasses: Array<AssetClass>;
+    /**
+     * The address of the broker's logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant.
+     */
+    logoUrl: string | null;
 }
 
 /**
@@ -80,6 +84,7 @@ export function instanceOfBroker(value: object): value is Broker {
     if (!('modes' in value) || value['modes'] === undefined) return false;
     if ((!('poweredBy' in (value as Record<string, any>)) && !('powered_by' in (value as Record<string, any>))) || ((value as Record<string, any>)['poweredBy'] === undefined && (value as Record<string, any>)['powered_by'] === undefined)) return false;
     if ((!('assetClasses' in (value as Record<string, any>)) && !('asset_classes' in (value as Record<string, any>))) || ((value as Record<string, any>)['assetClasses'] === undefined && (value as Record<string, any>)['asset_classes'] === undefined)) return false;
+    if ((!('logoUrl' in (value as Record<string, any>)) && !('logo_url' in (value as Record<string, any>))) || ((value as Record<string, any>)['logoUrl'] === undefined && (value as Record<string, any>)['logo_url'] === undefined)) return false;
     return true;
 }
 
@@ -101,6 +106,7 @@ export function BrokerFromJSONTyped(json: any, ignoreDiscriminator: boolean): Br
         'modes': ((json['modes'] as Array<any>).map(TradingModeFromJSON)),
         'poweredBy': json['powered_by'],
         'assetClasses': ((json['asset_classes'] as Array<any>).map(AssetClassFromJSON)),
+        'logoUrl': json['logo_url'],
     };
 }
 
@@ -123,6 +129,7 @@ export function BrokerToJSONTyped(value?: Broker | null, ignoreDiscriminator: bo
         'modes': ((value['modes'] as Array<any>).map(TradingModeToJSON)),
         'powered_by': value['poweredBy'],
         'asset_classes': ((value['assetClasses'] as Array<any>).map(AssetClassToJSON)),
+        'logo_url': value['logoUrl'],
     };
 }
 
