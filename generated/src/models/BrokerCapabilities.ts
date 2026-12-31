@@ -172,7 +172,7 @@ export interface BrokerCapabilities {
      */
     modifyReturnsNewOrderId: boolean;
     /**
-     * Whether the broker reports the cash of an account. When this and `supports_account_buying_power` are both false, `GET /v1/connection-accounts/{id}/broker-account` is refused with `broker_account_not_reported`; when only this is false, its `cash` is null.
+     * Whether the broker reports the cash of an account. When false, `cash` of `GET /v1/connection-accounts/{id}/broker-account` is null.
      */
     supportsAccountCashBalance: boolean;
     /**
@@ -200,7 +200,7 @@ export interface BrokerCapabilities {
      */
     supportsBulkClosePositions: boolean;
     /**
-     * Whether the broker streams quotes. It is a setting of the broker, the same for every asset class. False for TradersPost Paper, which has no quotes of its own: its accounts stream those of a market data source. The `channels` of a streaming session say what one account streams.
+     * Whether the broker streams quotes. It is a setting of the broker, the same for every asset class. When false, its accounts still stream quotes: those of a market data source for TradersPost Paper, and TradersPost's own market data for any other broker. The `channels` of a streaming session say what one account streams.
      */
     supportsLiveQuotes: boolean;
     /**
@@ -380,7 +380,7 @@ export interface BrokerCapabilities {
      */
     historicalBarAssetClasses: Array<TickerAssetClass>;
     /**
-     * The asset classes the broker streams candlesticks of, in the modes it streams real-time quotes in. Empty for TradersPost Paper, whose accounts stream those of a market data source. The `channels` of a streaming session say whether one account streams `bars`.
+     * The asset classes the broker streams candlesticks of, in the modes it streams real-time quotes in. Empty for TradersPost Paper, whose accounts stream those of a market data source, and for a broker that streams no quotes, whose accounts stream those of TradersPost's own market data. The `channels` of a streaming session say whether one account streams `bars`.
      */
     liveBarAssetClasses: Array<TickerAssetClass>;
 }

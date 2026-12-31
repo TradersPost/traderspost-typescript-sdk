@@ -4,6 +4,25 @@ What changed in this SDK, newest first.
 
 ## Unreleased
 
+### 2026-12-31 (API description 875ea2289e25)
+
+**Breaking changes**
+
+- Every stream event has the same envelope: `context` says whose an event is (a broker account, a market data source or your TradersPost account), and `channel` replaces `stream`. `event` and `occurred_at` are on every event, null when they do not apply. `data` holds named objects, such as an order and its fill. One status message replaces the account and source ones. An event of a type the SDK does not know now arrives with its envelope readable.  A stream of an older version cannot read the new events: update before you connect again.
+
+**New**
+
+- Read the results of the Analytics page: The new `analytics` resource reads every metric, the cumulative P&L, the calendar, breakdowns by symbol, strategy, connection account or asset class, and the trades with their orders, fills and P&L. A token needs the new `read:analytics` scope.
+- The logo of a broker: A broker and a connection account have the address of the broker's logo, an SVG image, so an app can show it without image files of its own. It is null when there is none.
+- Read when a market is open: List the trading days of a market in a range of dates, with their pre-market, regular and after-hours times and early closes, and read the market clock: whether the market is open now, and when it next opens and closes. For futures and forex both follow the regular weekly hours, without holidays.
+- List stock dividends: List the cash dividends of a stock, or of every stock, in a range of ex-dividend dates. Each has its amount, its dates, its type and the factor to multiply an older price by.
+- List stock splits: List the splits, reverse splits and stock dividends of a stock, or of every stock, in a range of execution dates. Each has its ratio, its type and the factor to multiply an older price by.
+
+**Fixed**
+
+- Read ProjectX balances, and reuse the key of a refused close: The broker account of a ProjectX or Topstep account now has its balance as the equity, instead of an error. A close the broker refused for certain no longer says that its outcome is unknown, and its idempotency key can be used again. Canceling the orders of a symbol no longer reports a failure for an exit the broker had already canceled.
+- The SDK works in a React Native app: Metro bundles the package with no configuration: a build for React Native leaves out the optional package `ws`. Answers are read as UTF-8 there, so a name such as Café is right. Where a part of `crypto` is missing, a call that needs it throws a ConfigurationError that names it and shows how to add it with expo-crypto. The README has the lines to copy.
+
 ### 2026-12-30 (API description e043cf826781)
 
 **Breaking changes**

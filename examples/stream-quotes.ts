@@ -22,9 +22,9 @@ async function main(): Promise<void> {
             switch (event.type) {
                 case 'quote':
                     console.log(
-                        event.data.symbol,
-                        event.data.bid,
-                        event.data.ask,
+                        event.data.quote.symbol,
+                        event.data.quote.bid,
+                        event.data.quote.ask,
                     ) // decimals are strings
                     break
                 case 'stream.reconnecting':

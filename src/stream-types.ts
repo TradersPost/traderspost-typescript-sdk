@@ -6,10 +6,10 @@ import type { Quote } from '../generated/src/models/Quote'
 
 /**
  * The messages of the streaming API, named and typed the way the REST answers are: camelCase names (`connectionAccountId`,
- * `brokerSlug`), times as `Date`, decimals as strings, and the `order`, `position` and `quote` of a message are the REST models
- * `Order`, `Position` and `Quote` themselves (a `bar` is the REST `Bar` and what names its series), so the code that reads a REST answer reads a streamed one. A value the SDK does not
- * know stays what it is. (The wire spells the names with underscores, as the Stream messages page of the docs shows: the SDK
- * converts them for you.)
+ * `brokerSlug`), times as `Date`, decimals as strings. An event has `ts`, `subscriptions`, `context`, `channel`, `event`, `occurredAt` and `data`, whose
+ * members are named objects: `data.order` and `data.quote` are the REST models `Order` and `Quote` themselves (`data.bar` is the REST `Bar` and what
+ * names its series), so the code that reads a REST answer reads a streamed one. A value the SDK does not know stays what it is, and so does a member
+ * it does not know. (The wire spells the names with underscores, as the Stream messages page of the docs shows: the SDK converts them for you.)
  */
 
 /** A closed set the API may grow: the members are typed, any other value the server sends is kept as it is. */
@@ -17,18 +17,29 @@ export type Tolerant<T extends string> = T | (string & {})
 
 export type StreamEndpointName = 'market' | 'trading' | 'events'
 export type StreamChannelValue = Tolerant<
-    'quotes' | 'bars' | 'orders' | 'positions' | 'signals' | 'trades'
+    | 'quotes'
+    | 'bars'
+    | 'orders'
+    | 'positions'
+    | 'signals'
+    | 'trades'
+    | 'analytics'
 >
 export type AccountMode = Tolerant<'paper' | 'live'>
 
-/** Where a quote, a bar or an event came from: a connection account of yours, or a market data source of TradersPost. */
-export interface StreamSource {
+/**
+ * Whose a message is: a connection account of yours (`connectionAccountId`, `mode` and the two slugs), a market data source of
+ * TradersPost (`source`) or your TradersPost account (`accountId`). Only the members of that one are set.
+ */
+export interface StreamContext {
     connectionAccountId?: string
     mode?: AccountMode
     brokerSlug?: string
     platformBrokerSlug?: string
-    /** The id of a market data source (`massive`), when it is not from an account. */
+    /** The id of a market data source (`massive`). */
     source?: string
+    /** The id of your TradersPost account. */
+    accountId?: string
 }
 
 export interface HelloAccount {
@@ -82,9 +93,13 @@ export interface QuoteMessage {
     type: 'quote'
     ts: Date
     subscriptions: string[]
-    source: StreamSource
-    /** The quote, in the shape of `client.quotes.get()`. */
-    data: Quote
+    context: StreamContext
+    channel: 'quotes'
+    event: string | null
+    /** When the source says it happened; null when it does not say. */
+    occurredAt: Date | null
+    /** `quote` has the shape of `client.quotes.get()`. */
+    data: { quote: Quote; [member: string]: unknown }
 }
 
 /** A bar of the stream: the `Bar` that `client.bars.list()` returns, with the series it belongs to and whether it is over. */
@@ -98,7 +113,7 @@ export interface StreamBar extends Bar {
 }
 
 /**
- * A candlestick bar, forming or closed. It is the whole bar: replace the one you hold with the same `data.time`. A closed bar can be
+ * A candlestick bar, forming or closed. It is the whole bar: replace the one you hold with the same `data.bar.time`. A closed bar can be
  * sent again, corrected. Bars missed while disconnected are not sent again: read them with `client.bars` after a `stream.connected`
  * event whose `reconnected` is true.
  */
@@ -106,8 +121,12 @@ export interface BarMessage {
     type: 'bar'
     ts: Date
     subscriptions: string[]
-    source: StreamSource
-    data: StreamBar
+    context: StreamContext
+    channel: 'bars'
+    event: string | null
+    /** When the source says it happened; null when it does not say. */
+    occurredAt: Date | null
+    data: { bar: StreamBar; [member: string]: unknown }
 }
 
 /** What one fill of an order was. */
@@ -133,20 +152,23 @@ export type OrderEvent = Tolerant<
     | 'replaced'
 >
 
-/** The complete order after a change, as `client.orders.get()` shows it. The wire carries it as `data`; the SDK names it `order`. */
+/** An order changed: `data.order` is the complete order after the change, as `client.orders.get()` shows it. */
 export interface OrderMessage {
     type: 'order'
     ts: Date
     seq?: number
-    subscriptions?: string[]
-    connectionAccountId?: string
-    mode?: AccountMode
-    brokerSlug?: string
-    platformBrokerSlug?: string
+    subscriptions: string[]
+    context: StreamContext
+    channel: 'orders'
     event: OrderEvent
-    order: Order
-    /** What filled, when the change was a fill. */
-    fill?: OrderFill
+    /** When the broker says it happened; null when it does not say. */
+    occurredAt: Date | null
+    data: {
+        order: Order
+        /** What filled; null when the change was not a fill. */
+        fill: OrderFill | null
+        [member: string]: unknown
+    }
     [field: string]: unknown
 }
 
@@ -164,21 +186,23 @@ export interface PositionChange {
     averageEntryPrice?: string | null
 }
 
-/** A change to one position. The wire carries it as `data`; the SDK names it `position`. */
+/** A change to one position. */
 export interface PositionMessage {
     type: 'position'
     ts: Date
     seq?: number
-    subscriptions?: string[]
-    connectionAccountId?: string
-    mode?: AccountMode
-    brokerSlug?: string
-    platformBrokerSlug?: string
-    position: PositionChange
+    subscriptions: string[]
+    context: StreamContext
+    channel: 'positions'
+    event: string | null
+    /** When the broker says it happened; null when it does not say. */
+    occurredAt: Date | null
+    data: { position: PositionChange; [member: string]: unknown }
     [field: string]: unknown
 }
 
-interface SnapshotBase {
+/** The full state of the orders or the positions of one account; it is whole when `parts` chunks sharing one `seq` have arrived. */
+export interface SnapshotMessage {
     type: 'snapshot'
     ts: Date
     seq: number
@@ -191,51 +215,81 @@ interface SnapshotBase {
     >
     part?: number
     parts?: number
-    subscriptionId?: string
-    connectionAccountId?: string
+    subscriptions: string[]
+    context: StreamContext
+    channel: Tolerant<'orders' | 'positions'>
+    event: string | null
+    occurredAt: Date | null
+    /** The list the `channel` names; the other one is not there. */
+    data: {
+        orders?: Order[]
+        positions?: Position[]
+        [member: string]: unknown
+    }
     [field: string]: unknown
 }
 
-/** The full state of the orders of one account; it is whole when `parts` chunks sharing one `seq` have arrived. */
-export interface OrdersSnapshotMessage extends SnapshotBase {
-    stream: 'orders'
-    data: Order[]
-}
-
-/** The full state of the positions of one account. */
-export interface PositionsSnapshotMessage extends SnapshotBase {
-    stream: 'positions'
-    data: Position[]
-}
-
-export type SnapshotMessage = OrdersSnapshotMessage | PositionsSnapshotMessage
-
-export interface AccountStatusMessage {
-    type: 'account.status'
-    ts?: Date
-    connectionAccountId?: string
-    mode?: AccountMode
-    brokerSlug?: string
-    platformBrokerSlug?: string
-    /** The stream the status is about: `quotes`, `bars`, `orders` or `positions`. */
-    channel?: StreamChannelValue
-    since?: Date
+/** How the upstream of a channel stands. */
+export interface StreamStatus {
     state: Tolerant<'connecting' | 'open' | 'reconnecting' | 'closed'>
+    /** Why it is not `open`; null when it is, and when no reason is known. */
+    reason: Tolerant<
+        | 'auth_failed'
+        | 'connection_limit'
+        | 'insufficient_subscription'
+        | 'symbol_limit'
+        | 'misconfigured'
+        | 'invalid_message'
+        | 'upstream'
+        | 'session_unavailable'
+        | 'access_revoked'
+    > | null
+    /** When it entered the state. */
+    since: Date
     [field: string]: unknown
 }
 
-export interface SourceStatusMessage {
-    type: 'source.status'
-    ts?: Date
-    source?: string
-    state: Tolerant<'connecting' | 'open' | 'reconnecting' | 'closed'>
+/**
+ * The state of the upstream of one channel, for whoever `context` names: a connection account, a market data source (`source`) or, for a channel
+ * of app events (`signals`, `trades`), your TradersPost account (`accountId`): while that one is not `open` you miss events, and none of them is sent later.
+ */
+export interface StatusMessage {
+    type: 'status'
+    ts: Date
+    subscriptions: string[]
+    context: StreamContext
+    /** The channel the status is about. */
+    channel: StreamChannelValue
+    event: string | null
+    /** The same as `data.status.since`. */
+    occurredAt: Date | null
+    data: { status: StreamStatus; [member: string]: unknown }
     [field: string]: unknown
 }
 
+/** What changed in what the token may stream. */
+export interface StreamAccess {
+    added: HelloAccount[]
+    removed: {
+        connectionAccountId: string
+        mode: AccountMode
+        reason: string
+    }[]
+    /** For equality only: it does not rise. */
+    grantVersion: number
+    [field: string]: unknown
+}
+
+/** The accounts the token may stream changed. It is about the whole connection, so `subscriptions` is empty, and `context`, `channel`, `event` and `occurredAt` are null. */
 export interface AccessChangedMessage {
     type: 'access.changed'
-    ts?: Date
-    grantVersion?: number
+    ts: Date
+    subscriptions: string[]
+    context: StreamContext | null
+    channel: StreamChannelValue | null
+    event: string | null
+    occurredAt: Date | null
+    data: { access: StreamAccess; [member: string]: unknown }
     [field: string]: unknown
 }
 
@@ -273,6 +327,37 @@ export interface ErrorMessage {
     [field: string]: unknown
 }
 
+/** The ids of a signal, to read it with over REST. */
+export interface StreamSignal {
+    id: string
+    webhookId: string
+    [field: string]: unknown
+}
+
+/** The ids and the status of a trade, to read it with over REST. */
+export interface StreamTrade {
+    id: string
+    /** The strategy subscription the trade is of. */
+    subscriptionId: string
+    strategyId: string
+    status: string
+    [field: string]: unknown
+}
+
+/** The TradersPost account whose saved Analytics results changed. */
+export interface StreamAnalytics {
+    id: string
+    [field: string]: unknown
+}
+
+/** What an app event is about, under the `type` the server sent; a newer kind has its own member. The names are camelCase. */
+export interface AppEventData {
+    signal?: StreamSignal
+    trade?: StreamTrade
+    analytics?: StreamAnalytics
+    [member: string]: unknown
+}
+
 /**
  * Something that happened on your TradersPost account (a signal received, a trade done), from the events endpoint. Its `type` is
  * always `app.event`, so that a `switch` on `type` still narrows; `messageType` is the `type` the server sent (`signal`, `trade`,
@@ -281,25 +366,38 @@ export interface ErrorMessage {
 export interface AppEventMessage {
     type: 'app.event'
     messageType: string
-    ts?: Date
-    subscriptions?: string[]
-    /** The channel: `signals`, `trades`, or a newer one. */
-    stream: Tolerant<'signals' | 'trades'>
+    ts: Date
+    subscriptions: string[]
+    /** Your TradersPost account, in `accountId`. */
+    context: StreamContext & { accountId: string }
+    /** The channel: `signals`, `trades`, `analytics`, or a newer one. */
+    channel: Tolerant<'signals' | 'trades' | 'analytics'>
     /** What happened: `created`, `submitted`, `failed`, or a newer value. */
     event: string
     eventId: string
-    accountId: string
-    occurredAt: Date
-    /** The ids to read it with over REST, and whatever else the event carries; the names are camelCase. */
-    data: Record<string, unknown>
+    /** When it happened; null when the server does not say. */
+    occurredAt: Date | null
+    data: AppEventData
     [field: string]: unknown
 }
 
-/** A message of a type this version of the SDK does not know: never an error, the raw JSON is here for you. */
+/**
+ * A message of a type this version of the SDK does not know, or one that does not read as its type: never an error. The members of an event are
+ * here, each null when the message has none that can be read (it may be no event), and the JSON as it came is in `raw`.
+ */
 export interface UnknownMessage {
     type: 'unknown'
-    /** The `type` the server sent, when it sent a string. */
-    messageType?: string
+    /** The `type` the server sent. */
+    messageType: string | null
+    ts: Date | null
+    subscriptions: string[] | null
+    context: StreamContext | null
+    channel: string | null
+    event: string | null
+    occurredAt: Date | null
+    /** The `data` of the wire as it came: its names have underscores. */
+    data: Record<string, unknown> | null
+    /** The whole message, or the text of a frame that is not JSON. */
     raw: unknown
 }
 
@@ -313,8 +411,7 @@ export type ServerMessage =
     | OrderMessage
     | PositionMessage
     | SnapshotMessage
-    | AccountStatusMessage
-    | SourceStatusMessage
+    | StatusMessage
     | AccessChangedMessage
     | ReauthorizedMessage
     | GoodbyeMessage

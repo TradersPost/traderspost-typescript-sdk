@@ -5,6 +5,18 @@ import type { Configuration } from '../generated/src/runtime';
 import type { Stream, StreamOptions } from './stream';
 import { callInit, decoded, paginate, previewed, written, csv, type KeylessRequestOptions, type Lists, type Loose, type RequestOptions } from './internal';
 
+/** The request of `analytics.getBreakdown`, optional properties accepting `undefined`. */
+export type AnalyticsGetBreakdownRequest = Loose<Lists<api.GetAnalyticsBreakdownRequest>>;
+/** The request of `analytics.getCalendar`, optional properties accepting `undefined`. */
+export type AnalyticsGetCalendarRequest = Loose<Lists<api.GetAnalyticsCalendarRequest>>;
+/** The request of `analytics.getCumulativePnl`, optional properties accepting `undefined`. */
+export type AnalyticsGetCumulativePnlRequest = Loose<Lists<api.GetAnalyticsCumulativePnlRequest>>;
+/** The request of `analytics.getSummary`, optional properties accepting `undefined`. */
+export type AnalyticsGetSummaryRequest = Loose<Lists<api.GetAnalyticsSummaryRequest>>;
+/** The request of `analytics.getTrade`, optional properties accepting `undefined`. */
+export type AnalyticsGetTradeRequest = Loose<Lists<api.GetAnalyticsTradeRequest>>;
+/** The request of `analytics.listTrades`, optional properties accepting `undefined`. */
+export type AnalyticsListTradesRequest = Loose<Lists<api.ListAnalyticsTradesRequest>>;
 /** The request of `bars.list`, optional properties accepting `undefined`. */
 export type BarsListRequest = Loose<Lists<api.ListConnectionAccountBarsRequest>>;
 /** The request of `bars.listMarketData`, optional properties accepting `undefined`. */
@@ -63,6 +75,10 @@ export type ConnectionsListRequest = Loose<Lists<api.ListConnectionsRequest>>;
 export type ConnectionsLockRequest = Loose<Lists<api.LockConnectionRequest>>;
 /** The request of `connections.lockMany`, optional properties accepting `undefined`. */
 export type ConnectionsLockManyRequest = Loose<Lists<api.LockConnectionsRequest>>;
+/** The request of `market.getCalendar`, optional properties accepting `undefined`. */
+export type MarketGetCalendarRequest = Loose<Lists<api.GetMarketCalendarRequest>>;
+/** The request of `market.getClock`, optional properties accepting `undefined`. */
+export type MarketGetClockRequest = Loose<Lists<api.GetMarketClockRequest>>;
 /** The request of `options.listExpirations`, optional properties accepting `undefined`. */
 export type OptionsListExpirationsRequest = Loose<Lists<api.ListConnectionAccountOptionExpirationsRequest>>;
 /** The request of `options.listStrikes`, optional properties accepting `undefined`. */
@@ -99,6 +115,10 @@ export type SignalsGetRequest = Loose<Lists<api.GetSignalRequest>>;
 export type SignalsListRequest = Loose<Lists<api.ListSignalsRequest>>;
 /** The request of `signals.submit`, optional properties accepting `undefined`. */
 export type SignalsSubmitRequest = Loose<Lists<api.SubmitSignalRequest>>;
+/** The request of `stocks.listDividends`, optional properties accepting `undefined`. */
+export type StocksListDividendsRequest = Loose<Lists<api.ListStockDividendsRequest>>;
+/** The request of `stocks.listSplits`, optional properties accepting `undefined`. */
+export type StocksListSplitsRequest = Loose<Lists<api.ListStockSplitsRequest>>;
 /** The request of `strategies.create`, optional properties accepting `undefined`. */
 export type StrategiesCreateRequest = Loose<Lists<api.CreateStrategyRequest>>;
 /** The request of `strategies.delete`, optional properties accepting `undefined`. */
@@ -184,6 +204,58 @@ export interface AccountResource {
      * The account the credential was granted for. Needs the `read:account` scope.
      */
     get(options?: KeylessRequestOptions): Promise<models.AccountDetails>;
+}
+
+/** The operations of the group "Analytics". */
+export interface AnalyticsResource {
+    /**
+     * Get the analytics breakdown
+     *
+     * The totals of the summary by symbol, strategy, connection account or asset class: how many trades each has, and their net and gross P&L. Each trade is in one group, so the groups add up to the summary. Needs the `read:analytics` scope.
+     */
+    getBreakdown(request: AnalyticsGetBreakdownRequest, options?: KeylessRequestOptions): Promise<models.AnalyticsBreakdown>;
+
+    /**
+     * Get the analytics calendar
+     *
+     * The calendar of the Analytics page: how many trades closed on each trading day, week or month of `interval`, with their net and gross P&L. A futures trade closed after the session opens in the evening is on the next day. The filters are the ones of the Analytics page. Needs the `read:analytics` scope.
+     */
+    getCalendar(request?: AnalyticsGetCalendarRequest, options?: KeylessRequestOptions): Promise<models.AnalyticsCalendar>;
+
+    /**
+     * Get the cumulative P&L
+     *
+     * The cumulative P&L chart of the Analytics page: the closed trades of each trading day, or of each hour for a range of one day, and the running total of their net P&L. It is not an equity curve: open positions, deposits and withdrawals are not in it. The filters are the ones of the Analytics page. Needs the `read:analytics` scope.
+     */
+    getCumulativePnl(request?: AnalyticsGetCumulativePnlRequest, options?: KeylessRequestOptions): Promise<models.AnalyticsCumulativePnl>;
+
+    /**
+     * Get the analytics summary
+     *
+     * Every metric of the Analytics page for the closed trades of a range (today when none is sent), and the net P&L by the hour the trades were entered. The trades are worked out from the fills at your brokers. The filters are the ones of the Analytics page. `data_quality` says what the totals leave out. Needs the `read:analytics` scope.
+     */
+    getSummary(request?: AnalyticsGetSummaryRequest, options?: KeylessRequestOptions): Promise<models.AnalyticsSummary>;
+
+    /**
+     * Get an analytics trade
+     *
+     * One trade of the Analytics page. A trade gets a new id when Analytics works it out again, so an id that was read before can be a 404 later: list the trades again. An account without access to Analytics gets a 404. Needs the `read:analytics` scope.
+     */
+    getTrade(request: AnalyticsGetTradeRequest, options?: KeylessRequestOptions): Promise<models.AnalyticsTrade>;
+
+    /**
+     * List analytics trades
+     *
+     * The trades list of the Analytics page: round trips worked out from the fills at your brokers, with their P&L, fees, orders, strategies and fills. They are not the trades of `GET /v1/trades`, which are what a signal became. Needs the `read:analytics` scope.
+     */
+    listTrades(request?: AnalyticsListTradesRequest, options?: KeylessRequestOptions): Promise<models.AnalyticsTradeList>;
+
+    /**
+     * List analytics trades, every item of every page.
+     *
+     * Follows `next_cursor` until `has_more` is false, requesting the next page only when the loop asks for it.
+     */
+    listTradesAll(request?: Omit<AnalyticsListTradesRequest, 'cursor'>, options?: KeylessRequestOptions): AsyncGenerator<models.AnalyticsTrade, void, undefined>;
 }
 
 /** The operations of the group "Bars". */
@@ -548,6 +620,23 @@ export interface ConnectionsResource {
     previewLockMany(request: Omit<ConnectionsLockManyRequest, 'dryRun' | 'idempotencyKey'>, options?: KeylessRequestOptions): Promise<models.LockPreview>;
 }
 
+/** The operations of the group "Market". */
+export interface MarketResource {
+    /**
+     * Get the market calendar
+     *
+     * The trading days of a market in a range of dates, oldest first, each with its pre-market, regular (`core`) and after-hours (`post`) times. A day the market does not trade on is not listed, so a weekday that is missing is a holiday. A day that closes early has `early_close: true` and its real times. Needs the `read:trading` scope.
+     */
+    getCalendar(request: MarketGetCalendarRequest, options?: KeylessRequestOptions): Promise<models.MarketCalendar>;
+
+    /**
+     * Get the market clock
+     *
+     * Whether a market is open now: `phase` is `core` in the regular session, `pre` and `post` in the pre-market and after-hours of stocks, and `closed` otherwise. It also says when the phase ends, whether today is a trading day, and when the regular session next opens and closes. Needs the `read:trading` scope.
+     */
+    getClock(request: MarketGetClockRequest, options?: KeylessRequestOptions): Promise<models.MarketClock>;
+}
+
 /** The operations of the group "Options". */
 export interface OptionsResource {
     /**
@@ -757,6 +846,37 @@ export interface SignalsResource {
      * Changes nothing: answers what `submit` would do, so a mistake costs nothing. The same request, without the dry run flag, writes.
      */
     previewSubmit(request: Omit<SignalsSubmitRequest, 'dryRun' | 'idempotencyKey'>, options?: KeylessRequestOptions): Promise<models.SignalDryRun>;
+}
+
+/** The operations of the group "Stocks". */
+export interface StocksResource {
+    /**
+     * List stock dividends
+     *
+     * Cash dividends of stocks and ETFs, newest first, with the announced ones. A dividend paid in shares is in `GET /v1/stocks/splits`. Narrow them with `symbol` and a range of ex-dividend dates (`start_date`, `end_date`, both included). Needs the `read:trading` scope.
+     */
+    listDividends(request?: StocksListDividendsRequest, options?: KeylessRequestOptions): Promise<models.StockDividendList>;
+
+    /**
+     * List stock dividends, every item of every page.
+     *
+     * Follows `next_cursor` until `has_more` is false, requesting the next page only when the loop asks for it.
+     */
+    listDividendsAll(request?: Omit<StocksListDividendsRequest, 'cursor'>, options?: KeylessRequestOptions): AsyncGenerator<models.StockDividend, void, undefined>;
+
+    /**
+     * List stock splits
+     *
+     * Stock splits, reverse splits and stock dividends, newest first, with the announced ones that have not taken effect yet. Narrow them with `symbol` and a range of execution dates (`start_date`, `end_date`, both included). Use them to mark a chart, or to adjust a price or a quantity from before a split. Needs the `read:trading` scope.
+     */
+    listSplits(request?: StocksListSplitsRequest, options?: KeylessRequestOptions): Promise<models.StockSplitList>;
+
+    /**
+     * List stock splits, every item of every page.
+     *
+     * Follows `next_cursor` until `has_more` is false, requesting the next page only when the loop asks for it.
+     */
+    listSplitsAll(request?: Omit<StocksListSplitsRequest, 'cursor'>, options?: KeylessRequestOptions): AsyncGenerator<models.StockSplit, void, undefined>;
 }
 
 /** The operations of the group "Strategies". */
@@ -1253,15 +1373,18 @@ export interface TradesResource {
 /** The TradersPost API: one property a group of operations (`client.strategies.list()`). An interface, so a test can pass an object that implements part of it. */
 export interface TradersPostClient {
     readonly account: AccountResource;
+    readonly analytics: AnalyticsResource;
     readonly bars: BarsResource;
     readonly brokers: BrokersResource;
     readonly connectionAccounts: ConnectionAccountsResource;
     readonly connections: ConnectionsResource;
+    readonly market: MarketResource;
     readonly options: OptionsResource;
     readonly orders: OrdersResource;
     readonly positions: PositionsResource;
     readonly quotes: QuotesResource;
     readonly signals: SignalsResource;
+    readonly stocks: StocksResource;
     readonly strategies: StrategiesResource;
     readonly streaming: StreamingResource;
     readonly subscriptions: SubscriptionsResource;
@@ -1274,15 +1397,18 @@ export interface TradersPostClient {
 /** @internal */
 export default function operations(configuration: Configuration): Omit<TradersPostClient, 'stream'> {
     const account = new api.AccountApi(configuration);
+    const analytics = new api.AnalyticsApi(configuration);
     const bars = new api.BarsApi(configuration);
     const brokers = new api.BrokersApi(configuration);
     const connectionAccounts = new api.ConnectionAccountsApi(configuration);
     const connections = new api.ConnectionsApi(configuration);
+    const market = new api.MarketApi(configuration);
     const options = new api.OptionsApi(configuration);
     const orders = new api.OrdersApi(configuration);
     const positions = new api.PositionsApi(configuration);
     const quotes = new api.QuotesApi(configuration);
     const signals = new api.SignalsApi(configuration);
+    const stocks = new api.StocksApi(configuration);
     const strategies = new api.StrategiesApi(configuration);
     const streaming = new api.StreamingApi(configuration);
     const subscriptions = new api.SubscriptionsApi(configuration);
@@ -1292,6 +1418,15 @@ export default function operations(configuration: Configuration): Omit<TradersPo
     return {
         account: {
             get: async (call) => decoded(await account.getAccountRaw(callInit(call))),
+        },
+        analytics: {
+            getBreakdown: async (request, call) => decoded(await analytics.getAnalyticsBreakdownRaw(csv(request), callInit(call))),
+            getCalendar: async (request, call) => decoded(await analytics.getAnalyticsCalendarRaw(csv(request ?? {}), callInit(call))),
+            getCumulativePnl: async (request, call) => decoded(await analytics.getAnalyticsCumulativePnlRaw(csv(request ?? {}), callInit(call))),
+            getSummary: async (request, call) => decoded(await analytics.getAnalyticsSummaryRaw(csv(request ?? {}), callInit(call))),
+            getTrade: async (request, call) => decoded(await analytics.getAnalyticsTradeRaw(request, callInit(call))),
+            listTrades: async (request, call) => decoded(await analytics.listAnalyticsTradesRaw(csv(request ?? {}), callInit(call))),
+            listTradesAll: (request, call) => paginate(async cursor => decoded(await analytics.listAnalyticsTradesRaw(csv({ ...request, cursor }), callInit(call)))),
         },
         bars: {
             list: async (request, call) => decoded(await bars.listConnectionAccountBarsRaw(request, callInit(call))),
@@ -1351,6 +1486,10 @@ export default function operations(configuration: Configuration): Omit<TradersPo
             lockMany: async (request, call) => written(await connections.lockConnectionsRaw({ ...request, dryRun: undefined }, callInit(call)), models.ConnectionsLockManyWrittenFromJSON),
             previewLockMany: async (request, call) => previewed(await connections.lockConnectionsRaw({ ...request, dryRun: true }, callInit(call, 'preview')), models.ConnectionsLockManyPreviewedFromJSON),
         },
+        market: {
+            getCalendar: async (request, call) => decoded(await market.getMarketCalendarRaw(request, callInit(call))),
+            getClock: async (request, call) => decoded(await market.getMarketClockRaw(request, callInit(call))),
+        },
         options: {
             listExpirations: async (request, call) => decoded(await options.listConnectionAccountOptionExpirationsRaw(request, callInit(call))),
             listStrikes: async (request, call) => decoded(await options.listConnectionAccountOptionStrikesRaw(request, callInit(call))),
@@ -1388,6 +1527,12 @@ export default function operations(configuration: Configuration): Omit<TradersPo
             listAll: (request, call) => paginate(async cursor => decoded(await signals.listSignalsRaw(csv({ ...request, cursor }), callInit(call)))),
             submit: async (request, call) => written(await signals.submitSignalRaw({ ...request, dryRun: undefined }, callInit(call)), models.SignalsSubmitWrittenFromJSON),
             previewSubmit: async (request, call) => previewed(await signals.submitSignalRaw({ ...request, dryRun: true }, callInit(call, 'preview')), models.SignalsSubmitPreviewedFromJSON),
+        },
+        stocks: {
+            listDividends: async (request, call) => decoded(await stocks.listStockDividendsRaw(request ?? {}, callInit(call))),
+            listDividendsAll: (request, call) => paginate(async cursor => decoded(await stocks.listStockDividendsRaw(csv({ ...request, cursor }), callInit(call)))),
+            listSplits: async (request, call) => decoded(await stocks.listStockSplitsRaw(request ?? {}, callInit(call))),
+            listSplitsAll: (request, call) => paginate(async cursor => decoded(await stocks.listStockSplitsRaw(csv({ ...request, cursor }), callInit(call)))),
         },
         strategies: {
             create: async (request, call) => written(await strategies.createStrategyRaw({ ...request, dryRun: undefined }, callInit(call)), models.StrategiesCreateWrittenFromJSON),
@@ -1477,6 +1622,35 @@ export { AccountStatus } from '../generated/src/models/AccountStatus';
 export { AllowedSender } from '../generated/src/models/AllowedSender';
 export { AllowedSides } from '../generated/src/models/AllowedSides';
 export { AmountOrPercent } from '../generated/src/models/AmountOrPercent';
+export { AnalyticsAssetClass } from '../generated/src/models/AnalyticsAssetClass';
+export type { AnalyticsBreakdown } from '../generated/src/models/AnalyticsBreakdown';
+export type { AnalyticsBreakdownGroup } from '../generated/src/models/AnalyticsBreakdownGroup';
+export type { AnalyticsBrokerSupport } from '../generated/src/models/AnalyticsBrokerSupport';
+export type { AnalyticsCalendar } from '../generated/src/models/AnalyticsCalendar';
+export { AnalyticsCalendarInterval } from '../generated/src/models/AnalyticsCalendarInterval';
+export type { AnalyticsCalendarPeriod } from '../generated/src/models/AnalyticsCalendarPeriod';
+export type { AnalyticsConnectionQuality } from '../generated/src/models/AnalyticsConnectionQuality';
+export { AnalyticsConnectionQualityRefreshAvailabilityEnum } from '../generated/src/models/AnalyticsConnectionQuality';
+export type { AnalyticsCumulativePnl } from '../generated/src/models/AnalyticsCumulativePnl';
+export { AnalyticsCumulativePnlPeriodTypeEnum } from '../generated/src/models/AnalyticsCumulativePnl';
+export type { AnalyticsCumulativePnlPoint } from '../generated/src/models/AnalyticsCumulativePnlPoint';
+export type { AnalyticsDataQuality } from '../generated/src/models/AnalyticsDataQuality';
+export type { AnalyticsExecutionEvidenceRead } from '../generated/src/models/AnalyticsExecutionEvidenceRead';
+export { AnalyticsExecutionEvidenceReadStateEnum } from '../generated/src/models/AnalyticsExecutionEvidenceRead';
+export { AnalyticsGroupBy } from '../generated/src/models/AnalyticsGroupBy';
+export type { AnalyticsHourlyPnl } from '../generated/src/models/AnalyticsHourlyPnl';
+export type { AnalyticsMetrics } from '../generated/src/models/AnalyticsMetrics';
+export { AnalyticsSentiment } from '../generated/src/models/AnalyticsSentiment';
+export type { AnalyticsSummary } from '../generated/src/models/AnalyticsSummary';
+export type { AnalyticsTrade } from '../generated/src/models/AnalyticsTrade';
+export type { AnalyticsTradeDelivery } from '../generated/src/models/AnalyticsTradeDelivery';
+export type { AnalyticsTradeLeg } from '../generated/src/models/AnalyticsTradeLeg';
+export type { AnalyticsTradeList } from '../generated/src/models/AnalyticsTradeList';
+export type { AnalyticsTradeSettlement } from '../generated/src/models/AnalyticsTradeSettlement';
+export { AnalyticsTradeSettlementOutcomeEnum } from '../generated/src/models/AnalyticsTradeSettlement';
+export { AnalyticsTradeStatus } from '../generated/src/models/AnalyticsTradeStatus';
+export type { AnalyticsTradovateRefresh } from '../generated/src/models/AnalyticsTradovateRefresh';
+export { AnalyticsTradovateRefreshStateEnum } from '../generated/src/models/AnalyticsTradovateRefresh';
 export { AssetClass } from '../generated/src/models/AssetClass';
 export type { AssetSupport } from '../generated/src/models/AssetSupport';
 export type { Bar } from '../generated/src/models/Bar';
@@ -1538,6 +1712,7 @@ export type { CurrencyConversion } from '../generated/src/models/CurrencyConvers
 export { DateRange } from '../generated/src/models/DateRange';
 export type { DeleteManyResult } from '../generated/src/models/DeleteManyResult';
 export type { DeleteResult } from '../generated/src/models/DeleteResult';
+export { DeliveryCause } from '../generated/src/models/DeliveryCause';
 export { EffectiveSides } from '../generated/src/models/EffectiveSides';
 export { Exchange } from '../generated/src/models/Exchange';
 export { ExpirationType } from '../generated/src/models/ExpirationType';
@@ -1558,7 +1733,11 @@ export type { LockPreview } from '../generated/src/models/LockPreview';
 export type { LockResult } from '../generated/src/models/LockResult';
 export { LockScope } from '../generated/src/models/LockScope';
 export type { LockedConnection } from '../generated/src/models/LockedConnection';
+export { MarketAssetClass } from '../generated/src/models/MarketAssetClass';
+export type { MarketCalendar } from '../generated/src/models/MarketCalendar';
+export type { MarketClock } from '../generated/src/models/MarketClock';
 export type { MarketHours } from '../generated/src/models/MarketHours';
+export { MarketPhase } from '../generated/src/models/MarketPhase';
 export { MarketPriceType } from '../generated/src/models/MarketPriceType';
 export { ModifiableOrderField } from '../generated/src/models/ModifiableOrderField';
 export type { ModifyOrderInput } from '../generated/src/models/ModifyOrderInput';
@@ -1630,6 +1809,10 @@ export type { SignalSubmission } from '../generated/src/models/SignalSubmission'
 export type { SignalTakeProfit } from '../generated/src/models/SignalTakeProfit';
 export type { SignalVerification } from '../generated/src/models/SignalVerification';
 export { SignalVerificationStatus } from '../generated/src/models/SignalVerificationStatus';
+export type { StockDividend } from '../generated/src/models/StockDividend';
+export type { StockDividendList } from '../generated/src/models/StockDividendList';
+export type { StockSplit } from '../generated/src/models/StockSplit';
+export type { StockSplitList } from '../generated/src/models/StockSplitList';
 export type { StopLossLegInput } from '../generated/src/models/StopLossLegInput';
 export { StopLossOrderType } from '../generated/src/models/StopLossOrderType';
 export type { StopLossSetting } from '../generated/src/models/StopLossSetting';
@@ -1691,6 +1874,7 @@ export type { TradeList } from '../generated/src/models/TradeList';
 export type { TradeOrder } from '../generated/src/models/TradeOrder';
 export { TradeStatus } from '../generated/src/models/TradeStatus';
 export type { TradeUpdatePreview } from '../generated/src/models/TradeUpdatePreview';
+export type { TradingDay } from '../generated/src/models/TradingDay';
 export { TradingMode } from '../generated/src/models/TradingMode';
 export type { TradingWindow } from '../generated/src/models/TradingWindow';
 export type { TradingWindowInput } from '../generated/src/models/TradingWindowInput';

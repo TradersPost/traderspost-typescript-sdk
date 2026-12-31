@@ -17,16 +17,19 @@ nine are checked against exactly the same bytes and the same expectations.
 
 - `frame` is a frame exactly as the gateway sent it on the wire (snake_case, decimals as strings), after sanitizing. The SDK recording
   a capture adds an `endpoint` to each event; that is moved out of the frame to the entry (`trading` or `market`).
-- `name` is `type[.event|.stream|.state|.code]` (`bar.forming` and `bar.closed` for a bar), with `#2`, `#3` for a repeat. Frames are in the order the gateway sent them.
+- `name` is `type[.event|.channel|.state|.code]` (`bar.forming` and `bar.closed` for a bar), with `#2`, `#3` for a repeat. Frames are in the order the gateway sent them.
 - `origin` is `captured` (a frame of a real session) or `observed` (the gateway was seen to send it in a real session, but only the
   decoded fields were logged, so the frame is written back in wire form; `note` says how).
+  The frames were captured before the event envelope of December 2026 (`context`, `channel`, `event`, `occurred_at`, and a `data` of
+  named objects such as `{ order, fill }`) and rewritten to it: every value is the captured one, and `occurred_at` is the time the frame itself carried
+  for it (`quoted_at` of a quote, `created_at`, `filled_at`, `replaced_at` or `canceled_at` of an order), null where it carried none.
 - `expect` is what every SDK asserts about the frame once it is read as its typed message. **Written once, tested in all nine.**
 
 Content: one clean session of an Alpaca paper account streaming orders and positions (hello, subscribe answer, an orders and a positions
 snapshot with `reason`/`part`/`parts`/`as_of`, the lifecycle of orders created, updated, replaced, canceled and filled with their `fill`,
 a position change with a null `average_entry_price` and the same position with `closed: true`), a market session streaming `BTC-USD`
 quotes and, from a later session, a forming and a closed 1-minute `BTC-USD` bar (their source is a crypto account of the user who captured it: the only other account kept, and only on the market endpoint),
-the `account.status` states `connecting` and `open`, and the `not_found` error `Unknown account.` (the socket stays open). The one
+the `status` states `connecting` and `open`, and the `not_found` error `Unknown account.` (the socket stays open). The one
 frame the real session never produced and that is therefore not here is an order `partially_filled`.
 
 ### The facts
@@ -38,12 +41,12 @@ object (`seq` and the counts are numbers, everything else is text, `null` where 
 |---|---|
 | `hello` | `heartbeat_interval_ms`, `accounts` (how many) |
 | `subscribed` | `subscription_id` |
-| `snapshot` | `stream`, `seq`, `reason`, `part`, `parts`, `items` (how many), `symbol` (of the first) |
-| `order` | `event`, `seq`, `id`, `status`, `symbol`, `quantity`, `filled_quantity`, `fill_price` (null without a `fill`) |
+| `snapshot` | `channel`, `seq`, `reason`, `part`, `parts`, `items` (how many), `symbol` (of the first) |
+| `order` | `event`, `seq`, `id`, `status`, `symbol`, `quantity`, `filled_quantity`, `fill_price` (null without a fill), `occurred_at` (as the wire writes it, null where the broker gave none) |
 | `position` | `seq`, `symbol`, `side`, `closed`, `quantity`, `average_entry_price` |
-| `quote` | `symbol`, `bid`, `ask`, `broker_slug` (of the source) |
-| `bar` | `symbol`, `timeframe`, `session`, `time` (as the wire writes it, in seconds), `open`, `high`, `low`, `close`, `volume`, `closed` (a boolean), `broker_slug` (of the source) |
-| `account.status` | `state`, `channel` |
+| `quote` | `symbol`, `bid`, `ask`, `broker_slug` (of the `context`), `occurred_at` |
+| `bar` | `symbol`, `timeframe`, `session`, `time` (as the wire writes it, in seconds), `open`, `high`, `low`, `close`, `volume`, `closed` (a boolean), `broker_slug` (of the `context`) |
+| `status` | `state`, `reason` (null while open, and when none is known), `channel`, `connection_account_id` (of the `context`), `occurred_at` |
 | `error` | `code`, `message` |
 
 Where a test depends on the data (a count, an id), change the test, not the data, unless the data is wrong.

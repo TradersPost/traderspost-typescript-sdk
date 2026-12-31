@@ -7,6 +7,7 @@ import {
     mkdirSync,
     mkdtempSync,
     readFileSync,
+    realpathSync,
     rmSync,
     writeFileSync,
 } from 'node:fs'
@@ -162,6 +163,7 @@ test('the tarball holds the entry points and every declaration chunk the build e
         'dist/index.mjs',
         'dist/index.d.ts',
         'dist/index.d.mts',
+        'dist/index.react-native.js',
         'dist/testing.js',
         'dist/testing.d.mts',
     ]) {
@@ -269,4 +271,28 @@ test('a source folder built with npm ci installs as a package that can be import
         ['--input-type=module', '-e', "await import('@traderspost/sdk')"],
         consumer,
     )
+})
+
+// Metro is the bundler of React Native, here with the default configuration of React Native. The app has the `ws` 8 the SDK asks for, so an
+// import of it would be followed and fail on the modules of Node.js; Metro's own `ws` 7 would not. The app's packages come from the
+// registry or npm's cache.
+test('a React Native app bundles the installed package for iOS and Android without any Metro configuration', () => {
+    // Metro compares real paths, and the temporary folder of macOS is a link.
+    const app = join(realpathSync(work), 'react-native-app')
+
+    cpSync(join(root, 'test/react-native-app'), app, { recursive: true })
+    run('npm', ['ci', '--no-audit', '--no-fund', '--silent'], app)
+    cpSync(
+        join(project, 'node_modules/@traderspost'),
+        join(app, 'node_modules/@traderspost'),
+        { recursive: true },
+    )
+    run(process.execPath, ['bundle.cjs'], app)
+
+    for (const platform of ['ios', 'android']) {
+        assert.match(
+            readFileSync(join(app, `${platform}.js`), 'utf8'),
+            /traderspost-typescript\//,
+        )
+    }
 })

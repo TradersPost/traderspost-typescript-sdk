@@ -712,6 +712,32 @@ test('listAll answers a page without pagination with the error of the SDK', asyn
     }
 })
 
+test('an answer is read as UTF-8 where a Response reads bytes as Latin-1, as that of React Native does', async t => {
+    const original = globalThis.Response
+
+    t.after(() => (globalThis.Response = original))
+    globalThis.Response = class extends original {
+        constructor(body?: BodyInit | null, init?: ResponseInit) {
+            super(
+                body instanceof Uint8Array
+                    ? Buffer.from(body).toString('latin1')
+                    : body,
+                init,
+            )
+        }
+    }
+
+    const client = createClient({
+        token: 't',
+        fetch: async () =>
+            new original(JSON.stringify({ detail: 'Café €' }), { status: 404 }),
+    })
+
+    await assert.rejects(client.strategies.get({ id: 'a' }), {
+        message: 'Café €',
+    })
+})
+
 test('a write answers its result and its preview method answers the preview', async () => {
     const { server, url, seen } = await serve(request =>
         request.url?.includes('dry_run=true')

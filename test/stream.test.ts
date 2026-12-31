@@ -30,6 +30,7 @@ import {
     type WebSocketConstructor,
     type WebSocketLike,
 } from '../src/stream'
+import { decode, decodeUnknown } from '../src/stream-decode'
 import type { StreamingSession } from '../generated/src/models/StreamingSession'
 
 // --------------------------------------------------------------------------------------------------------- fakes
@@ -332,60 +333,223 @@ test('connects with the subprotocol and the ticket of its own endpoint, then sub
     await h.stream.close()
 })
 
-test('account.status and source.status carry the documented states: connecting, open, reconnecting, closed', async () => {
+test('a status carries the documented states, a reason or null, and says in its context whose it is', async () => {
     const h = harness({ subscriptions: [QUOTES] })
     await settle()
     h.hello(h.sockets[0]!)
-    h.sockets[0]!.say({
-        type: 'account.status',
-        channel: 'quotes',
-        state: 'open',
-        since: '2026-01-02T15:04:05Z',
-    })
-    h.sockets[0]!.say({
-        type: 'source.status',
-        source: 'sip',
-        state: 'reconnecting',
-    })
-    h.sockets[0]!.say({
-        type: 'account.status',
-        channel: 'quotes',
-        state: 'something-new',
-    })
+    const since = '2026-01-02T15:04:05.000Z'
+
+    for (const [context, channel, state, reason] of [
+        [
+            { connection_account_id: 'a1', mode: 'live' },
+            'orders',
+            'closed',
+            'auth_failed',
+        ],
+        [{ source: 'massive' }, 'quotes', 'open', null],
+        [{ account_id: 'tp1' }, 'signals', 'reconnecting', null],
+        [{ source: 'massive' }, 'tides', 'something-new', 'full_moon'],
+    ] as const) {
+        h.sockets[0]!.say(
+            eventOf(
+                'status',
+                { status: { state, reason, since } },
+                { context, channel, occurred_at: since },
+            ),
+        )
+    }
     await settle()
 
-    const states = h.events
-        .filter(
-            event =>
-                event.type === 'account.status' ||
-                event.type === 'source.status',
-        )
-        .map(event => {
-            if (
-                event.type !== 'account.status' &&
-                event.type !== 'source.status'
-            ) {
-                return assert.fail('a status')
-            }
+    const read = h.of('status').map(event => {
+        if (event.type !== 'status') {
+            return assert.fail('a status')
+        }
 
-            // a switch on the documented values compiles and matches; any other string is kept
-            switch (event.state) {
-                case 'connecting':
-                case 'open':
-                case 'reconnecting':
-                case 'closed':
-                    return `documented:${event.state}`
-                default:
-                    return `other:${event.state}`
-            }
-        })
+        const { status } = event.data
+        assert.deepEqual(status.since, new Date(since))
+        assert.deepEqual(event.occurredAt, new Date(since))
+        assert.deepEqual(event.subscriptions, ['sub_1'])
 
-    assert.deepEqual(states, [
-        'documented:open',
-        'documented:reconnecting',
-        'other:something-new',
+        // a switch on the documented values compiles and matches; any other string is kept
+        switch (status.state) {
+            case 'connecting':
+            case 'open':
+            case 'reconnecting':
+            case 'closed':
+                return [
+                    event.context,
+                    event.channel,
+                    status.state,
+                    status.reason,
+                ]
+            default:
+                return ['other', event.channel, status.state, status.reason]
+        }
+    })
+
+    assert.deepEqual(read, [
+        [
+            { connectionAccountId: 'a1', mode: 'live' },
+            'orders',
+            'closed',
+            'auth_failed',
+        ],
+        [{ source: 'massive' }, 'quotes', 'open', null],
+        [{ accountId: 'tp1' }, 'signals', 'reconnecting', null],
+        ['other', 'tides', 'something-new', 'full_moon'],
     ])
     await h.stream.close()
+})
+
+/** An event of the wire with every member of the envelope, those that do not apply null. */
+function eventOf(
+    type: string,
+    data: object,
+    envelope: object = {},
+): Record<string, unknown> {
+    return {
+        type,
+        ts: '2026-01-02T15:04:06Z',
+        subscriptions: ['sub_1'],
+        context: { connection_account_id: 'a1', mode: 'paper' },
+        channel: null,
+        event: null,
+        occurred_at: null,
+        data,
+        ...envelope,
+    }
+}
+
+const WIRE_ORDER = { id: 'o1', symbol: 'AAPL', side: 'buy', status: 'new' }
+
+test('every kind of event is read with its envelope, null where a member does not apply', () => {
+    for (const [frame, member] of [
+        [eventOf('quote', { quote: { symbol: 'AAPL' } }), 'quote'],
+        [eventOf('bar', bar('2026-01-02T15:04:00Z', '1').data), 'bar'],
+        [eventOf('order', { order: WIRE_ORDER, fill: null }), 'order'],
+        [eventOf('position', { position: { symbol: 'AAPL' } }), 'position'],
+        [eventOf('snapshot', { orders: [WIRE_ORDER] }), 'orders'],
+        [
+            eventOf('status', { status: { state: 'open', reason: null } }),
+            'status',
+        ],
+        [
+            eventOf(
+                'access.changed',
+                { access: { added: [], removed: [], grant_version: 7 } },
+                { subscriptions: [], context: null },
+            ),
+            'access',
+        ],
+    ] as const) {
+        const type = frame['type'] as string
+        const event = decode(type, frame) as unknown as Record<string, unknown>
+
+        assert.equal(event['type'], type)
+        assert.deepEqual(event['ts'], new Date('2026-01-02T15:04:06Z'), type)
+        assert.deepEqual(event['subscriptions'], frame['subscriptions'], type)
+        assert.deepEqual(
+            event['context'],
+            type === 'access.changed'
+                ? null
+                : { connectionAccountId: 'a1', mode: 'paper' },
+            type,
+        )
+
+        for (const name of ['channel', 'event', 'occurredAt']) {
+            assert.equal(event[name], null, `${type} ${name}`)
+        }
+
+        assert.ok(member in (event['data'] as object), type)
+    }
+})
+
+test('an event of an unknown type arrives with its whole envelope readable, and one that is no event with nulls', () => {
+    const frame = eventOf(
+        'margin',
+        { margin: { used_up: '1.5' } },
+        {
+            channel: 'margins',
+            event: 'called',
+            occurred_at: '2026-01-02T15:04:05Z',
+        },
+    )
+
+    assert.deepEqual(decodeUnknown(frame), {
+        type: 'unknown',
+        messageType: 'margin',
+        ts: new Date('2026-01-02T15:04:06Z'),
+        subscriptions: ['sub_1'],
+        context: { connectionAccountId: 'a1', mode: 'paper' },
+        channel: 'margins',
+        event: 'called',
+        occurredAt: new Date('2026-01-02T15:04:05Z'),
+        data: { margin: { used_up: '1.5' } },
+        raw: frame,
+    })
+
+    const odd = {
+        type: 7,
+        ts: 'soon',
+        subscriptions: 'sub_1',
+        context: 'me',
+        channel: {},
+        event: 1,
+        occurred_at: [],
+        data: 'text',
+    }
+
+    for (const raw of [odd, {}, null, 'not json']) {
+        assert.deepEqual(decodeUnknown(raw), {
+            type: 'unknown',
+            messageType: null,
+            ts: null,
+            subscriptions: null,
+            context: null,
+            channel: null,
+            event: null,
+            occurredAt: null,
+            data: null,
+            raw,
+        })
+    }
+})
+
+test('a value or a member the SDK does not know stays readable and never makes a known event an unknown one', () => {
+    const order = decode(
+        'order',
+        eventOf(
+            'order',
+            { order: { ...WIRE_ORDER, status: 'parked' }, fill: null, tax: {} },
+            {
+                channel: 'fast_orders',
+                event: 'parked',
+                context: { source: 'massive', desk_id: 'b' },
+                high_tide: 1,
+            },
+        ),
+    )
+    assert.ok(order?.type === 'order')
+    assert.equal(order.channel as string, 'fast_orders')
+    assert.equal(order.event, 'parked')
+    assert.equal(order.data.order.status, 'parked')
+    assert.equal(order.data.fill, null)
+    assert.deepEqual(order.data['tax'], {})
+    assert.equal(order['highTide'], 1)
+    assert.deepEqual(order.context, { source: 'massive', deskId: 'b' })
+
+    const snapshot = decode(
+        'snapshot',
+        eventOf(
+            'snapshot',
+            { tides: [1] },
+            { channel: 'tides', reason: 'ebb' },
+        ),
+    )
+    assert.ok(snapshot?.type === 'snapshot')
+    assert.equal(snapshot.channel, 'tides')
+    assert.equal(snapshot.reason, 'ebb')
+    assert.deepEqual(snapshot.data, { tides: [1] })
 })
 
 test('a quote and an order come out typed, with their endpoint, and decimals stay strings', async () => {
@@ -396,21 +560,26 @@ test('a quote and an order come out typed, with their endpoint, and decimals sta
         type: 'quote',
         ts: '2026-01-02T15:04:06Z',
         subscriptions: ['sub_1'],
-        source: {
+        context: {
             connection_account_id: 'a1',
             mode: 'paper',
             broker_slug: 'alpaca',
             platform_broker_slug: 'alpaca',
         },
+        channel: 'quotes',
+        event: null,
+        occurred_at: '2026-01-02T15:04:05Z',
         data: {
-            symbol: 'AAPL',
-            asset_class: 'us_equity',
-            bid: '189.10',
-            ask: '189.12',
-            last: '189.11',
-            mark: null,
-            quoted_at: '2026-01-02T15:04:05Z',
-            status: 'realtime',
+            quote: {
+                symbol: 'AAPL',
+                asset_class: 'us_equity',
+                bid: '189.10',
+                ask: '189.12',
+                last: '189.11',
+                mark: null,
+                quoted_at: '2026-01-02T15:04:05Z',
+                status: 'realtime',
+            },
         },
     })
     await settle()
@@ -422,12 +591,16 @@ test('a quote and an order come out typed, with their endpoint, and decimals sta
     }
 
     assert.equal(quote.endpoint, 'market')
-    assert.equal(quote.data.bid, '189.10')
-    assert.equal(quote.data.mark, null)
-    assert.equal(quote.source.brokerSlug, 'alpaca')
-    assert.equal(quote.source.connectionAccountId, 'a1')
-    assert.equal(quote.data.assetClass, 'us_equity') // the REST Quote model: camelCase
-    assert.ok(quote.data.quotedAt instanceof Date)
+    assert.equal(quote.data.quote.bid, '189.10')
+    assert.equal(quote.data.quote.mark, null)
+    assert.equal(quote.context.brokerSlug, 'alpaca')
+    assert.equal(quote.context.connectionAccountId, 'a1')
+    assert.equal(quote.channel, 'quotes')
+    assert.deepEqual(quote.subscriptions, ['sub_1'])
+    assert.equal(quote.event, null)
+    assert.deepEqual(quote.occurredAt, new Date('2026-01-02T15:04:05Z'))
+    assert.equal(quote.data.quote.assetClass, 'us_equity') // the REST Quote model: camelCase
+    assert.ok(quote.data.quote.quotedAt instanceof Date)
     assert.ok(quote.ts instanceof Date)
     await h.stream.close()
 })
@@ -442,13 +615,15 @@ test('a message of an unknown type, and a frame that is not JSON, are kept as un
         type: 'quote',
         ts: 'x',
         subscriptions: [],
-        source: {},
-        data: { symbol: 'AAPL', bid: null, ask: null, last: null },
+        context: {},
+        data: {
+            quote: { symbol: 'AAPL', bid: null, ask: null, last: null },
+        },
         brandNewField: 1,
     })
     await settle()
 
-    const unknown = h.of('unknown') as { messageType?: string; raw: unknown }[]
+    const unknown = h.of('unknown') as { messageType: string; raw: unknown }[]
     assert.equal(unknown.length, 2)
     assert.equal(unknown[0]!.messageType, 'future.thing')
     assert.deepEqual(unknown[0]!.raw, { type: 'future.thing', shiny: true })
@@ -1278,16 +1453,18 @@ test('a market-only session with a Paper account (quotes only) delivers quotes t
         type: 'quote',
         ts: '2026-01-02T15:04:06Z',
         subscriptions: ['sub_1'],
-        source: PAPER,
+        context: PAPER,
         data: {
-            symbol: 'AAPL',
-            asset_class: 'us_equity',
-            bid: '189.10',
-            ask: '189.12',
-            last: '189.11',
-            mark: null,
-            quoted_at: '2026-01-02T15:04:05Z',
-            status: 'realtime',
+            quote: {
+                symbol: 'AAPL',
+                asset_class: 'us_equity',
+                bid: '189.10',
+                ask: '189.12',
+                last: '189.11',
+                mark: null,
+                quoted_at: '2026-01-02T15:04:05Z',
+                status: 'realtime',
+            },
         },
     })
     await settle()
@@ -1299,10 +1476,10 @@ test('a market-only session with a Paper account (quotes only) delivers quotes t
     }
 
     assert.equal(quote.endpoint, 'market')
-    assert.equal(quote.source.connectionAccountId, 'paper1')
-    assert.equal(quote.source.mode, 'paper')
-    assert.equal(quote.source.source, undefined)
-    assert.equal(quote.data.bid, '189.10')
+    assert.equal(quote.context.connectionAccountId, 'paper1')
+    assert.equal(quote.context.mode, 'paper')
+    assert.equal(quote.context.source, undefined)
+    assert.equal(quote.data.quote.bid, '189.10')
     assert.equal(h.sockets.length, 1)
     await h.stream.close()
 })
@@ -1383,16 +1560,18 @@ test('a sources-only subscription on a market-only session sends no accounts', a
         type: 'quote',
         ts: '2026-01-02T15:04:06Z',
         subscriptions: ['sub_1'],
-        source: { source: 'massive' },
+        context: { source: 'massive' },
         data: {
-            symbol: 'AAPL',
-            asset_class: 'us_equity',
-            bid: '189.10',
-            ask: '189.12',
-            last: '189.11',
-            mark: null,
-            quoted_at: '2026-01-02T15:04:05Z',
-            status: 'realtime',
+            quote: {
+                symbol: 'AAPL',
+                asset_class: 'us_equity',
+                bid: '189.10',
+                ask: '189.12',
+                last: '189.11',
+                mark: null,
+                quoted_at: '2026-01-02T15:04:05Z',
+                status: 'realtime',
+            },
         },
     })
     await settle()
@@ -1403,8 +1582,8 @@ test('a sources-only subscription on a market-only session sends no accounts', a
         assert.fail('a quote')
     }
 
-    assert.equal(quote.source.source, 'massive')
-    assert.equal(quote.source.connectionAccountId, undefined)
+    assert.equal(quote.context.source, 'massive')
+    assert.equal(quote.context.connectionAccountId, undefined)
     await h.stream.close()
 })
 
@@ -1583,7 +1762,10 @@ test('a slow reader that reconnects after a long connection starts again from th
                 type: 'order',
                 ts: 't',
                 seq,
-                data: { id: `o${seq}`, symbol: 'AAPL', side: 'buy' },
+                data: {
+                    order: { id: `o${seq}`, symbol: 'AAPL', side: 'buy' },
+                    fill: null,
+                },
             })
         }
 
@@ -1606,15 +1788,20 @@ test('the version of a changed grant is a number, as on the wire', async () => {
     h.sockets[0]!.say({
         type: 'access.changed',
         ts: '2026-01-02T15:04:06Z',
-        added: [],
-        removed: [],
-        grant_version: 7,
+        subscriptions: [],
+        context: null,
+        channel: null,
+        event: null,
+        occurred_at: null,
+        data: { access: { added: [], removed: [], grant_version: 7 } },
     })
 
     const [changed] = h.of('access.changed')
     assert.ok(changed?.type === 'access.changed')
-    const version: number | undefined = changed.grantVersion
+    const version: number = changed.data.access.grantVersion
     assert.equal(version, 7)
+    assert.deepEqual(changed.subscriptions, [])
+    assert.equal(changed.context, null)
     await h.stream.close()
 })
 
@@ -1644,8 +1831,15 @@ test('a slow consumer sees the latest quote of a symbol, not a backlog', async (
             type: 'quote',
             ts: 't',
             subscriptions: [],
-            source: { source: 'massive' },
-            data: { symbol: 'AAPL', bid: String(n), ask: null, last: null },
+            context: { source: 'massive' },
+            data: {
+                quote: {
+                    symbol: 'AAPL',
+                    bid: String(n),
+                    ask: null,
+                    last: null,
+                },
+            },
         })
     }
 
@@ -1660,7 +1854,10 @@ test('a slow consumer sees the latest quote of a symbol, not a backlog', async (
         seen.map(event => event.type),
         ['hello', 'stream.connected', 'quote'],
     )
-    assert.equal((seen[2] as { data: { bid: string } }).data.bid, '50')
+    assert.equal(
+        (seen[2] as { data: { quote: { bid: string } } }).data.quote.bid,
+        '50',
+    )
     await h.stream.close()
 })
 
@@ -1675,7 +1872,10 @@ test('when orders pile up beyond the bound the unread data is dropped, a gap is 
             type: 'order',
             ts: 't',
             seq: n,
-            data: { id: `o${n}`, symbol: 'AAPL', side: 'buy' },
+            data: {
+                order: { id: `o${n}`, symbol: 'AAPL', side: 'buy' },
+                fill: null,
+            },
         })
     }
 
@@ -1706,8 +1906,8 @@ const quote = (subscriptions: string[], bid: string) => ({
     type: 'quote',
     ts: 't',
     subscriptions,
-    source: { source: 'massive' },
-    data: { symbol: 'AAPL', bid, ask: null, last: null },
+    context: { source: 'massive' },
+    data: { quote: { symbol: 'AAPL', bid, ask: null, last: null } },
 })
 
 test('quotes are conflated only between the same subscriptions, and never past a subscription event', async () => {
@@ -1732,7 +1932,7 @@ test('quotes are conflated only between the same subscriptions, and never past a
         const event = (await iterator.next()).value as StreamEvent
         seen.push(
             event.type === 'quote'
-                ? `${event.subscriptions.join()}:${event.data.bid}`
+                ? `${event.subscriptions.join()}:${event.data.quote.bid}`
                 : event.type,
         )
     }
@@ -1755,19 +1955,21 @@ const bar = (time: string, close: string, closed = false, extra = {}) => ({
     type: 'bar',
     ts: '2026-01-02T15:04:06Z',
     subscriptions: ['sub_1'],
-    source: { source: 'massive' },
+    context: { source: 'massive' },
     data: {
-        symbol: 'AAPL',
-        timeframe: '1m',
-        session: 'regular',
-        time,
-        open: '189.10',
-        high: '189.40',
-        low: '189.00',
-        close,
-        volume: null,
-        closed,
-        ...extra,
+        bar: {
+            symbol: 'AAPL',
+            timeframe: '1m',
+            session: 'regular',
+            time,
+            open: '189.10',
+            high: '189.40',
+            low: '189.00',
+            close,
+            volume: null,
+            closed,
+            ...extra,
+        },
     },
 })
 
@@ -1839,7 +2041,7 @@ test('a bar comes out as the REST bar with its series; one without its data is a
     await settle()
     h.hello(h.sockets[0]!)
     h.sockets[0]!.say(bar('2026-01-02T15:04:00Z', '189.20'))
-    h.sockets[0]!.say({ ...bar('x', '1'), data: { symbol: 'AAPL' } })
+    h.sockets[0]!.say({ ...bar('x', '1'), data: { bar: { symbol: 'AAPL' } } })
     await settle()
 
     const event = h.of('bar')[0]!
@@ -1849,7 +2051,7 @@ test('a bar comes out as the REST bar with its series; one without its data is a
     }
 
     assert.equal(event.endpoint, 'market')
-    assert.deepEqual(event.data, {
+    assert.deepEqual(event.data.bar, {
         symbol: 'AAPL',
         timeframe: '1m',
         session: 'regular',
@@ -1890,7 +2092,7 @@ test('an unread bar is replaced only by a newer state of the same bar', async ()
 
         if (event.type === 'bar') {
             seen.push(
-                `${event.data.timeframe} ${event.data.time.toISOString().slice(11, 16)} ${event.data.close} ${event.data.closed}`,
+                `${event.data.bar.timeframe} ${event.data.bar.time.toISOString().slice(11, 16)} ${event.data.bar.close} ${event.data.bar.closed}`,
             )
         }
     }
@@ -1900,6 +2102,35 @@ test('an unread bar is replaced only by a newer state of the same bar', async ()
         '1m 15:05 6 false',
         '5m 15:05 5 false',
     ])
+    await h.stream.close()
+})
+
+test('an unread bar of a connection account in paper mode is not replaced by the one in live mode', async () => {
+    const h = harness({ subscriptions: [BARS] })
+    const iterator = h.stream[Symbol.asyncIterator]()
+    await settle()
+    h.hello(h.sockets[0]!)
+
+    for (const mode of ['paper', 'live']) {
+        const message = bar('2026-01-02T15:04:00Z', '1')
+        h.sockets[0]!.say({
+            ...message,
+            context: { ...message.context, mode },
+        })
+    }
+
+    await settle()
+    const seen: unknown[] = []
+
+    for (let n = 0; n < 4 && seen.length < 2; n++) {
+        const event = (await iterator.next()).value as StreamEvent
+
+        if (event.type === 'bar') {
+            seen.push(event.context?.mode)
+        }
+    }
+
+    assert.deepEqual(seen, ['paper', 'live'])
     await h.stream.close()
 })
 
@@ -2136,9 +2367,9 @@ function helloWith(socket: FakeSocket, ...accounts: object[]): void {
 
 const removal = (...removed: object[]) => ({
     type: 'access.changed',
-    added: [],
-    removed,
-    grant_version: 2,
+    subscriptions: [],
+    context: null,
+    data: { access: { added: [], removed, grant_version: 2 } },
 })
 
 /** Drops the socket and returns what the next connection subscribes, without the ids, after its `hello` listing `accounts`. */
@@ -2672,12 +2903,14 @@ async function gateway(): Promise<Gateway> {
                             type: 'quote',
                             ts: 't',
                             subscriptions: ['sub_real'],
-                            source: { source: 'massive' },
+                            context: { source: 'massive' },
                             data: {
-                                symbol: 'AAPL',
-                                bid: '1.5',
-                                ask: '1.6',
-                                last: null,
+                                quote: {
+                                    symbol: 'AAPL',
+                                    bid: '1.5',
+                                    ask: '1.6',
+                                    last: null,
+                                },
                             },
                         }),
                     )
@@ -2748,7 +2981,7 @@ test('the default WebSocket on Node.js with ws installed streams quotes, the tic
             events.push(event.type)
 
             if (event.type === 'quote') {
-                assert.equal(event.data.bid, '1.5')
+                assert.equal(event.data.quote.bid, '1.5')
                 break
             }
         }
@@ -2836,59 +3069,69 @@ test('orders, positions and snapshots are the REST models: camelCase, Date times
         type: 'order',
         ts: '2026-01-02T15:04:06Z',
         seq: 1,
+        subscriptions: ['sub_1'],
+        context: { connection_account_id: 'a1', mode: 'paper' },
+        channel: 'orders',
         event: 'filled',
+        occurred_at: '2026-01-02T15:04:05Z',
         data: {
-            id: 'o1',
-            symbol: 'AAPL',
-            side: 'buy',
-            status: 'brand_new_status',
-            quantity: '0.123456789',
-            filled_quantity: '0',
-            limit_price: '100.05',
-            created_at: '2026-01-02T15:04:05Z',
-            filled_at: null,
+            order: {
+                id: 'o1',
+                symbol: 'AAPL',
+                side: 'buy',
+                status: 'brand_new_status',
+                quantity: '0.123456789',
+                filled_quantity: '0',
+                limit_price: '100.05',
+                created_at: '2026-01-02T15:04:05Z',
+                filled_at: null,
+            },
+            fill: { execution_id: 'x1', quantity: '0.1', price: '100.05' },
         },
-        fill: { execution_id: 'x1', quantity: '0.1', price: '100.05' },
     })
     h.sockets[0]!.say({
         type: 'position',
         ts: '2026-01-02T15:04:07Z',
+        subscriptions: ['sub_1'],
+        context: { connection_account_id: 'a1', mode: 'paper' },
+        channel: 'positions',
+        event: null,
+        occurred_at: null,
         seq: 2,
         data: {
-            symbol: 'AAPL',
-            asset_class: 'us_equity',
-            side: 'long',
-            quantity: '1.5',
-            closed: false,
-            average_entry_price: null,
+            position: {
+                symbol: 'AAPL',
+                asset_class: 'us_equity',
+                side: 'long',
+                quantity: '1.5',
+                closed: false,
+                average_entry_price: null,
+            },
         },
     })
     h.sockets[0]!.say({
         type: 'snapshot',
         ts: '2026-01-02T15:04:08Z',
-        stream: 'positions',
+        channel: 'positions',
         seq: 3,
         as_of: '2026-01-02T15:04:08Z',
-        subscription_id: 'sub_1',
-        connection_account_id: 'a1',
-        data: [
-            {
-                symbol: 'MSFT',
-                asset_class: 'us_equity',
-                side: 'short',
-                quantity: '-2',
-                average_entry_price: '1',
-                unrealized_pl: '0',
-                market_value: '-2',
-            },
-        ],
-    })
-    h.sockets[0]!.say({
-        type: 'snapshot',
-        ts: '2026-01-02T15:04:09Z',
-        stream: 'future',
-        seq: 4,
-        data: [],
+        subscriptions: ['sub_1'],
+        context: { connection_account_id: 'a1', mode: 'paper' },
+        event: null,
+        occurred_at: null,
+        data: {
+            positions: [
+                {
+                    symbol: 'MSFT',
+                    asset_class: 'us_equity',
+                    side: 'short',
+                    quantity: '-2',
+                    average_entry_price: '1',
+                    unrealized_pl: '0',
+                    market_value: '-2',
+                },
+            ],
+        },
     })
     await settle()
 
@@ -2904,33 +3147,38 @@ test('orders, positions and snapshots are the REST models: camelCase, Date times
         assert.fail('the messages')
     }
 
-    assert.equal(order.order.quantity, '0.123456789')
-    assert.equal(order.order.filledQuantity, '0')
-    assert.equal(order.order.limitPrice, '100.05')
-    assert.equal(order.order.status, 'brand_new_status')
-    assert.ok(order.order.createdAt instanceof Date)
-    assert.equal(order.order.filledAt, null)
+    assert.equal(order.data.order.quantity, '0.123456789')
+    assert.equal(order.data.order.filledQuantity, '0')
+    assert.equal(order.data.order.limitPrice, '100.05')
+    assert.equal(order.data.order.status, 'brand_new_status')
+    assert.ok(order.data.order.createdAt instanceof Date)
+    assert.equal(order.data.order.filledAt, null)
     assert.equal(order.event, 'filled')
-    assert.deepEqual(order.fill, {
+    assert.deepEqual(order.data.fill, {
         executionId: 'x1',
         quantity: '0.1',
         price: '100.05',
     })
-    assert.equal(position.position.averageEntryPrice, null)
-    assert.equal(position.position.closed, false)
-    assert.equal(position.position.assetClass, 'us_equity')
+    assert.equal(order.channel, 'orders')
+    assert.deepEqual(order.context, {
+        connectionAccountId: 'a1',
+        mode: 'paper',
+    })
+    assert.deepEqual(order.occurredAt, new Date('2026-01-02T15:04:05Z'))
+    assert.equal(position.channel, 'positions')
+    assert.equal(position.context.connectionAccountId, 'a1')
+    assert.equal(position.event, null)
+    assert.equal(position.occurredAt, null)
+    assert.equal(position.data.position.averageEntryPrice, null)
+    assert.equal(position.data.position.closed, false)
+    assert.equal(position.data.position.assetClass, 'us_equity')
     assert.ok(snapshot.asOf instanceof Date)
-    assert.equal(snapshot.subscriptionId, 'sub_1')
-    assert.equal(snapshot.stream, 'positions')
-    assert.equal(
-        (snapshot.data as { symbol: string; quantity: string }[])[0]?.quantity,
-        '-2',
-    )
-    assert.equal(
-        h.of('unknown').length,
-        1,
-        'a snapshot of a stream the SDK does not know is an unknown event',
-    )
+    assert.deepEqual(snapshot.subscriptions, ['sub_1'])
+    assert.equal(snapshot.context.connectionAccountId, 'a1')
+    assert.equal(snapshot.channel, 'positions')
+    assert.equal(snapshot.data.positions?.[0]?.quantity, '-2')
+    assert.equal(snapshot.data.orders, undefined)
+    assert.equal(snapshot.occurredAt, null)
     await h.stream.close()
 })
 
@@ -3063,67 +3311,78 @@ function factsOf(event: StreamEvent): Record<string, unknown> {
                 type: event.type,
                 subscription_id: event.subscriptionId,
             }
-        case 'snapshot':
+        case 'snapshot': {
+            const items =
+                (event.channel === 'orders'
+                    ? event.data.orders
+                    : event.data.positions) ?? assert.fail('no items')
+
             return {
                 type: event.type,
-                stream: event.stream,
+                channel: event.channel,
                 seq: event.seq,
                 reason: event.reason,
                 part: event.part,
                 parts: event.parts,
-                items: event.data.length,
-                symbol: event.data[0]!.symbol,
+                items: items.length,
+                symbol: items[0]!.symbol,
             }
+        }
         case 'order':
             return {
                 type: event.type,
                 event: event.event,
                 seq: event.seq,
-                id: event.order.id,
-                status: event.order.status,
-                symbol: event.order.symbol,
-                quantity: event.order.quantity,
-                filled_quantity: event.order.filledQuantity,
-                fill_price: event.fill?.price ?? null,
+                id: event.data.order.id,
+                status: event.data.order.status,
+                symbol: event.data.order.symbol,
+                quantity: event.data.order.quantity,
+                filled_quantity: event.data.order.filledQuantity,
+                fill_price: event.data.fill?.price ?? null,
+                occurred_at: event.occurredAt?.toISOString() ?? null,
             }
         case 'position':
             return {
                 type: event.type,
                 seq: event.seq,
-                symbol: event.position.symbol,
-                side: event.position.side,
-                closed: event.position.closed,
-                quantity: event.position.quantity,
-                average_entry_price: event.position.averageEntryPrice,
+                symbol: event.data.position.symbol,
+                side: event.data.position.side,
+                closed: event.data.position.closed,
+                quantity: event.data.position.quantity,
+                average_entry_price: event.data.position.averageEntryPrice,
             }
         case 'quote':
             return {
                 type: event.type,
-                symbol: event.data.symbol,
-                bid: event.data.bid,
-                ask: event.data.ask,
-                broker_slug: event.source.brokerSlug,
+                symbol: event.data.quote.symbol,
+                bid: event.data.quote.bid,
+                ask: event.data.quote.ask,
+                broker_slug: event.context.brokerSlug,
+                occurred_at: event.occurredAt?.toISOString() ?? null,
             }
         case 'bar':
             return {
                 type: event.type,
-                symbol: event.data.symbol,
-                timeframe: event.data.timeframe,
-                session: event.data.session,
-                time: event.data.time.toISOString().replace('.000Z', 'Z'),
-                open: event.data.open,
-                high: event.data.high,
-                low: event.data.low,
-                close: event.data.close,
-                volume: event.data.volume,
-                closed: event.data.closed,
-                broker_slug: event.source.brokerSlug,
+                symbol: event.data.bar.symbol,
+                timeframe: event.data.bar.timeframe,
+                session: event.data.bar.session,
+                time: event.data.bar.time.toISOString().replace('.000Z', 'Z'),
+                open: event.data.bar.open,
+                high: event.data.bar.high,
+                low: event.data.bar.low,
+                close: event.data.bar.close,
+                volume: event.data.bar.volume,
+                closed: event.data.bar.closed,
+                broker_slug: event.context.brokerSlug,
             }
-        case 'account.status':
+        case 'status':
             return {
                 type: event.type,
-                state: event.state,
+                state: event.data.status.state,
+                reason: event.data.status.reason,
                 channel: event.channel,
+                connection_account_id: event.context.connectionAccountId,
+                occurred_at: event.occurredAt?.toISOString() ?? null,
             }
         case 'error':
             return {
@@ -3171,18 +3430,18 @@ test('every real gateway frame (the shared set) is read as its own type with the
     // What the facts leave out: the typed values (dates, the account of the envelope) of the orders, snapshots and quotes.
     for (const event of read) {
         if (event.type === 'order') {
-            assert.ok(event.order.createdAt instanceof Date)
+            assert.ok(event.data.order.createdAt instanceof Date)
             assert.ok(event.ts instanceof Date)
-            assert.equal(event.brokerSlug, 'alpaca')
+            assert.equal(event.context.brokerSlug, 'alpaca')
         }
 
-        if (event.type === 'snapshot' && event.stream === 'orders') {
-            assert.ok(event.data[0]!.createdAt instanceof Date)
+        if (event.type === 'snapshot' && event.channel === 'orders') {
+            assert.ok(event.data.orders?.[0]?.createdAt instanceof Date)
             assert.ok(event.asOf instanceof Date)
         }
 
         if (event.type === 'quote') {
-            assert.ok(event.data.quotedAt instanceof Date)
+            assert.ok(event.data.quote.quotedAt instanceof Date)
         }
     }
 
@@ -3736,11 +3995,14 @@ test('each endpoint has its own room in the queue, and a gap reaches the listene
         type: 'order',
         ts: 't',
         seq,
-        data: { id: `o${seq}`, symbol: 'AAPL', side: 'buy' },
+        data: {
+            order: { id: `o${seq}`, symbol: 'AAPL', side: 'buy' },
+            fill: null,
+        },
     })
 
     for (const symbol of ['AAPL', 'TSLA']) {
-        market!.say({ type: 'quote', ts: 't', data: { symbol } })
+        market!.say({ type: 'quote', ts: 't', data: { quote: { symbol } } })
     }
 
     trading!.say(order(1))
@@ -4228,37 +4490,47 @@ const APP_EVENT = {
     ts: '2026-01-02T15:04:05.482Z',
     subscriptions: ['s1'],
     event_id: '01948a2e-7c31-7d5a-9b64-2f1e8c0a9d37',
-    account_id: '0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21',
+    context: { account_id: '0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21' },
     occurred_at: '2026-01-02T15:04:05Z',
 }
 
 const SIGNAL = {
     ...APP_EVENT,
     type: 'signal',
-    stream: 'signals',
+    channel: 'signals',
     event: 'created',
-    data: { id: 'sig-1', webhook_id: 'hook-1' },
+    data: { signal: { id: 'sig-1', webhook_id: 'hook-1' } },
 }
 
 const TRADE = {
     ...APP_EVENT,
     type: 'trade',
-    stream: 'trades',
+    channel: 'trades',
     event: 'submitted',
     data: {
-        id: '8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15',
-        subscription_id: '5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148',
-        strategy_id: '2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2',
-        status: 'submitted',
+        trade: {
+            id: '8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15',
+            subscription_id: '5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148',
+            strategy_id: '2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2',
+            status: 'submitted',
+        },
     },
+}
+
+const ANALYTICS = {
+    ...APP_EVENT,
+    type: 'analytics',
+    channel: 'analytics',
+    event: 'updated',
+    data: { analytics: { id: APP_EVENT.context.account_id } },
 }
 
 const NEW_KIND = {
     ...APP_EVENT,
     type: 'strategy',
-    stream: 'strategies',
+    channel: 'strategies',
     event: 'paused',
-    data: { id: 'str-1', paused_by: { user_id: 'u1' } },
+    data: { strategy: { id: 'str-1', paused_by: { user_id: 'u1' } } },
 }
 
 test('app events connect to the events endpoint with its ticket, subscribe to their channels only, and come out typed', async () => {
@@ -4282,6 +4554,7 @@ test('app events connect to the events endpoint with its ticket, subscribe to th
     socket.say(SIGNAL)
     socket.say(TRADE)
     socket.say(NEW_KIND)
+    socket.say(ANALYTICS)
     await settle()
 
     const events = h.of('app.event') as Extract<
@@ -4289,30 +4562,38 @@ test('app events connect to the events endpoint with its ticket, subscribe to th
         { type: 'app.event' }
     >[]
     assert.deepEqual(
-        events.map(event => [event.messageType, event.stream, event.event]),
+        events.map(event => [event.messageType, event.channel, event.event]),
         [
             ['signal', 'signals', 'created'],
             ['trade', 'trades', 'submitted'],
             ['strategy', 'strategies', 'paused'],
+            ['analytics', 'analytics', 'updated'],
         ],
     )
     assert.equal(events[0]!.endpoint, 'events')
     assert.equal(events[0]!.eventId, APP_EVENT.event_id)
-    assert.equal(events[0]!.accountId, APP_EVENT.account_id)
+    assert.deepEqual(events[0]!.context, {
+        accountId: APP_EVENT.context.account_id,
+    })
     assert.deepEqual(events[0]!.occurredAt, new Date(APP_EVENT.occurred_at))
     assert.deepEqual(events[0]!.ts, new Date(APP_EVENT.ts))
     assert.deepEqual(events[0]!.subscriptions, ['s1'])
-    assert.deepEqual(events[0]!.data, { id: 'sig-1', webhookId: 'hook-1' })
-    assert.deepEqual(events[1]!.data, {
-        id: TRADE.data.id,
-        subscriptionId: TRADE.data.subscription_id,
-        strategyId: TRADE.data.strategy_id,
+    assert.deepEqual(events[0]!.data.signal, {
+        id: 'sig-1',
+        webhookId: 'hook-1',
+    })
+    assert.equal(events[0]!.data.trade, undefined)
+    assert.deepEqual(events[1]!.data.trade, {
+        id: TRADE.data.trade.id,
+        subscriptionId: TRADE.data.trade.subscription_id,
+        strategyId: TRADE.data.trade.strategy_id,
         status: 'submitted',
     })
-    assert.deepEqual(events[2]!.data, {
+    assert.deepEqual(events[2]!.data['strategy'], {
         id: 'str-1',
         pausedBy: { userId: 'u1' },
     })
+    assert.equal(events[3]!.data.analytics?.id, APP_EVENT.context.account_id)
     await h.stream.close()
 })
 
@@ -4321,20 +4602,28 @@ test('a frame without every member of an app event stays unknown', async () => {
     await settle()
     h.hello(h.sockets[0]!)
 
-    for (const member of [
-        'event_id',
-        'stream',
-        'event',
-        'account_id',
-        'occurred_at',
-        'data',
-    ]) {
+    for (const member of ['event_id', 'channel', 'event', 'context', 'data']) {
         h.sockets[0]!.say({ ...TRADE, [member]: undefined })
     }
+
+    h.sockets[0]!.say({ ...TRADE, context: { source: 'massive' } })
 
     await settle()
     assert.equal(h.of('app.event').length, 0)
     assert.equal(h.of('unknown').length, 6)
+    await h.stream.close()
+})
+
+test('an app event without a time is still one', async () => {
+    const h = harness({ subscriptions: [appEvents()] })
+    await settle()
+    h.hello(h.sockets[0]!)
+    h.sockets[0]!.say({ ...TRADE, occurred_at: null })
+    await settle()
+
+    const event = h.of('app.event')[0]!
+    assert.ok(event.type === 'app.event')
+    assert.equal(event.occurredAt, null)
     await h.stream.close()
 })
 

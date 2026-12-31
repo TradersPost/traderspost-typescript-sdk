@@ -17,18 +17,23 @@ async function main(): Promise<void> {
                 case 'snapshot':
                     // After every (re)connect: replace what you hold with this.
                     console.log(
-                        `${event.stream}: ${event.data.length} items, replace what you hold`,
+                        `${event.channel}: ${(event.data.orders ?? event.data.positions ?? []).length} items, replace what you hold`,
                     )
                     break
                 case 'order':
-                    console.log('order', event.order.id, event.order.status)
+                    console.log(
+                        `order ${event.event}`,
+                        event.data.order.id,
+                        event.data.order.status,
+                        event.data.fill?.price ?? 'no fill',
+                    )
                     break
                 case 'position':
                     console.log(
                         'position',
-                        event.position.symbol,
-                        event.position.quantity,
-                        event.position.closed ? 'closed' : 'open',
+                        event.data.position.symbol,
+                        event.data.position.quantity,
+                        event.data.position.closed ? 'closed' : 'open',
                     ) // decimals are strings
                     break
                 case 'stream.gap':

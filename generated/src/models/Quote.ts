@@ -36,7 +36,7 @@ import {
 } from './CurrencyConversion';
 
 /**
- * The current quote of one symbol. Over REST it is the broker's quote, delayed when that is what the broker has, or for some brokers `massive` market data (Webull always, Interactive Brokers when its quote is delayed or missing). A TradersPost Paper account has no broker quote: it answers from the market data source you saved on it, else with `massive` for stocks and crypto and `alpaca` for options. Futures, indexes and index options have no quote there (`404` `quote_not_found`) unless the source you saved covers them. On the stream, TradersPost's own market data (`source` `traderspost`) stands in while the broker's quote is delayed, refused or not arriving, so the two can differ. Every price is a decimal string, null when the broker sent none. A broker that reports only a last price repeats it as bid and ask.
+ * The current quote of one symbol. Over REST it is the broker's quote, delayed when that is what the broker has, or for some brokers `massive` market data (Webull always, Interactive Brokers when its quote is delayed or missing). A TradersPost Paper account has no broker quote: it answers from the market data source you saved on it, else with `massive` for stocks and crypto and `alpaca` for options. Futures, indexes and index options have no quote there (`404` `quote_not_found`) unless the source you saved covers them. On the stream, TradersPost's own market data (`source` `traderspost`) stands in while the broker's quote is delayed, refused or not arriving, and always for a broker that streams no quotes, so the two can differ. Every price is a decimal string, null when the broker sent none. A broker that reports only a last price repeats it as bid and ask.
  * @export
  * @interface Quote
  */

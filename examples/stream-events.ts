@@ -23,7 +23,11 @@ async function main(): Promise<void> {
                 if (!seen.has(event.eventId)) {
                     // An event can arrive twice.
                     seen.add(event.eventId)
-                    console.log(event.messageType, event.event, event.data)
+                    console.log(
+                        event.messageType,
+                        event.event,
+                        event.data.trade ?? event.data.signal,
+                    )
                 }
                 break
         }

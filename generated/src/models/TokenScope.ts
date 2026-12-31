@@ -20,6 +20,7 @@
 export const TokenScope = {
     ReadAccount: 'read:account',
     ReadTrading: 'read:trading',
+    ReadAnalytics: 'read:analytics',
     WriteConfig: 'write:config',
     WriteTradingPaper: 'write:trading:paper',
     WriteTradingLive: 'write:trading:live',
